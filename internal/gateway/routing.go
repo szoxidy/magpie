@@ -1848,12 +1848,13 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// nowhere
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
-	if status == http.StatusBadRequest && signatureRefused.Match(wordsOf(body)) {
-		// Google turned a thought signature away as one it didn't give
-		// (signatureRefused): the history's doing, not the account's. A
-		// group that moved from Vertex AI to AI Studio was refused on every
-		// account alike (mimi001234); none is set aside
-		return Rest{Why: why, Status: status, By: "off", Until: now}
+	if status == http.StatusBadRequest {
+		words := wordsOf(body)
+		// Neither a thought signature another vendor issued nor a body that
+		// arrived late is a reason to set the account aside.
+		if signatureRefused.Match(words) || why == failOther && bodyArrivalTimeout(status, words) && requestOnly(words) {
+			return Rest{Why: why, Status: status, By: "off", Until: now}
+		}
 	}
 	if wbModelState(c.p, status, body) {
 		return modelMoment(why, status, now)

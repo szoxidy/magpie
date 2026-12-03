@@ -2121,6 +2121,17 @@ var shapeWords = lazyre.New(`(?i)failed to deserialize|unknown (item |content |i
 // "), as magpie tells it on.
 var unsaidWords = lazyre.New(`(?i)(^|"|\\"|: )invalid request error trace_id: [0-9a-f]{16,}(\\?"|\s*$)`)
 
+// A late request body says nothing about the account or the request's contents (#8848).
+var bodyArrivalWords = lazyre.New(`(?i)\bthe request body did not arrive in time\b`)
+
+func bodyArrivalTimeout(status int, words []byte) bool {
+	return status == http.StatusBadRequest && bodyArrivalWords.Match(words)
+}
+
+func requestOnly(words []byte) bool {
+	return !quotaWords.Match(words) && !creditWords.Match(words) && !unservedWords.Match(words) && !refusedWords.Match(words)
+}
+
 // shapeRefused says a request failed over its shape alone: the next
 // member is asked, and this one doesn't rest, as nothing is wrong with it.
 // An upstream's word that the request is served on another API than the
@@ -2149,8 +2160,8 @@ var unsaidWords = lazyre.New(`(?i)(^|"|\\"|: )invalid request error trace_id: [0
 func shapeRefused(status int, body []byte) bool {
 	// the words are matched decoded, too (#1669)
 	body = wordsOf(body)
-	return (status == 400 || status == 422) && (shapeWords.Match(body) || unsaidWords.Match(body) || customToolRefusal.Match(body) || zhipuImageRefusal.Match(body) || wrongEndpoint(status, body) || upstreamFailedWords.Match(body) || reasoningBackRefused(body) || signatureRefused.Match(body)) &&
-		!quotaWords.Match(body) && !creditWords.Match(body) && !unservedWords.Match(body) && !refusedWords.Match(body)
+	return (status == 400 || status == 422) && (shapeWords.Match(body) || unsaidWords.Match(body) || customToolRefusal.Match(body) || zhipuImageRefusal.Match(body) || wrongEndpoint(status, body) || upstreamFailedWords.Match(body) || reasoningBackRefused(body) || signatureRefused.Match(body) ||
+		bodyArrivalTimeout(status, body)) && requestOnly(body)
 }
 
 // regionWords are how a vendor says it doesn't serve where the request
@@ -2386,7 +2397,7 @@ func retryable(status int, body []byte) bool {
 		return quotaWords.Match(body) || unservedWords.Match(body) || refusedWords.Match(body) || shapeWords.Match(body) || unsaidWords.Match(body) || regionWords.Match(body) || zhipuImageRefusal.Match(body) || wrongEndpoint(status, body) ||
 			// a relay's own word that the provider behind it turned the
 			// request away (#4632): another member may answer
-			upstreamFailedWords.Match(body) ||
+			upstreamFailedWords.Match(body) || bodyArrivalTimeout(status, body) ||
 			// a model's demand for an earlier turn's reasoning (EDwinpzy):
 			// another member's model may not make it
 			reasoningBackRefused(body)
@@ -2528,7 +2539,7 @@ func tooLongUnsaid(p provider.Provider, model string, tokens, held, status int, 
 	raw := body
 	// the words are matched decoded, too (#1669)
 	body = wordsOf(body)
-	if transportFailed(raw) || transportFailed(body) {
+	if transportFailed(raw) || transportFailed(body) || bodyArrivalTimeout(status, body) {
 		return "", false
 	}
 	length := saysLength(status, raw)

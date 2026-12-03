@@ -141,6 +141,12 @@ and count an extra attempt at the vendor. `TestStalledBodyRetryWaitsForConnectio
 holds the close to check this ordering; `TestBodyStalledByFlowControlIsGivenUp`
 checks the two attempts against an HTTP/2 server that never reads the body.
 
+An upstream 400 saying “The request body did not arrive in time.” is a
+failure to receive the request, not a context overflow. The group tries
+its next member without resting this one. Quota, credit, model and client
+refusals keep their usual precedence; `invalid_request_error` alone does
+not trigger fallback (#8848, `TestRequestBodyArrivalTimeout`).
+
 OpenAI Images API requests use a dedicated HTTP/2 transport
 (`drawsApart` in [`upstream_transport.go`](../../internal/gateway/upstream_transport.go)).
 It sends repeat health pings every 25 seconds while the connection is silent.

@@ -105,6 +105,70 @@ func TestNoFallbackForOtherErrors(t *testing.T) {
 	}
 }
 
+func TestRequestBodyArrivalTimeout(t *testing.T) {
+	const reported = `{"error":{"message":"The request body did not arrive in time.","type":"invalid_request_error","code":"invalid_request","param":null}}`
+	const message = "The request body did not arrive in time."
+	for _, tc := range []struct {
+		name, body   string
+		status       int
+		retry, shape bool
+	}{
+		{"reported", reported, 400, true, true},
+		{"relay wrapper", fmt.Sprintf(`{"error":{"message":%q}}`, "relay: "+reported), 400, true, true},
+		{"escaped", strings.Replace(reported, "arrive", `\u0061rrive`, 1), 400, true, true},
+		{"malformed", strings.Replace(reported, message, "Malformed JSON in request body.", 1), 400, false, false},
+		{"parameter", strings.Replace(reported, message, "Invalid parameter: temperature.", 1), 400, false, false},
+		{"not a 400", reported, 422, false, false},
+		{"quota", message + " Quota exhausted.", 400, true, false},
+		{"credit", message + " 请充值", 400, true, false},
+		{"model", message + " model_not_found", 400, true, false},
+		{"refused", message + " Unapproved channel.", 400, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := []byte(tc.body)
+			if got := retryable(tc.status, b); got != tc.retry {
+				t.Errorf("retryable = %t, want %t: %s", got, tc.retry, b)
+			}
+			if got := shapeRefused(tc.status, b); got != tc.shape {
+				t.Errorf("shapeRefused = %t, want %t: %s", got, tc.shape, b)
+			}
+		})
+	}
+	t.Run("not an inferred overflow", func(t *testing.T) {
+		p := provider.PluginForTest("qoder", "qoder")
+		p.Contexts = map[string]int{"m": 100}
+		if msg, ok := tooLongUnsaid(p, "m", 200, 0, 400, []byte(reported)); ok {
+			t.Fatalf("body arrival timeout became an overflow: %s", msg)
+		}
+	})
+	t.Run("account", func(t *testing.T) {
+		fresh(t)
+		c := candidate{p: provider.Provider{ID: "body-timeout", Account: &provider.Account{User: "seat"}}, model: "m"}
+		r := (&Server{}).restAfter(c, 400, nil, []byte(reported))
+		if rest, held := restingOf(c); held || r.Until.After(time.Now()) {
+			t.Fatalf("body arrival timeout rested the account or model: %+v (stored %+v)", r, rest)
+		}
+	})
+	t.Run("group", func(t *testing.T) {
+		fresh(t)
+		a := &scripted{replies: []reply{{400, "", reported}, {200, "", chatOK}}}
+		b := &scripted{replies: []reply{{200, "", chatOK}}}
+		scriptedOn(t, "a", provider.Chat, a)
+		scriptedOn(t, "b", provider.Chat, b)
+		if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered}); err != nil {
+			t.Fatal(err)
+		}
+		s := New()
+		const req = `{"model":"group/g","messages":[{"role":"user","content":"hi"}]}`
+		if code, body := postAs(t, s, "", req); code != 200 || !strings.Contains(body, "hello") || a.n != 1 || b.n != 1 {
+			t.Fatalf("first request: %d %s (first member %d, next %d)", code, body, a.n, b.n)
+		}
+		if code, body := postAs(t, s, "", req); code != 200 || a.n != 2 || b.n != 1 {
+			t.Fatalf("first member was not ready for the next request: %d %s (first member %d, next %d)", code, body, a.n, b.n)
+		}
+	})
+}
+
 func TestLastFallbackErrorReachesTheAgent(t *testing.T) {
 	plan := &fake{t: t, ctype: "application/json", code: 429, reply: `{"error":{"message":"plan limit"}}`}
 	spare := &fake{t: t, ctype: "application/json", code: 503, reply: `{"error":{"message":"spare down"}}`}
