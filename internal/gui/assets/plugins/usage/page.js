@@ -725,15 +725,17 @@ function keysSum(subs) {
   }
   return balanceAmount(subs[0], total);
 }
-// A key's balance, as Usage last read it, beside the row's models (lyj1115
-// on X: found, but shown on Usage only); several keys' added up as Usage's
-// card adds them, else the key in use's.
+// Subscription credits aren't a pay-as-you-go balance. Different currencies
+// can't be added, so only the account or key in use speaks for the row.
 function rowBalance(p) {
-  if (p.account || featuresOff.has("usage")) return "";
+  if (featuresOff.has("usage") || (p.account && p.billingKind !== "payg")) return "";
   const cards = sharedBalances((quotas || []).filter((q) => q.provider === p.id && !q.from && q.balance && !q.error));
   if (cards.length < 2) return cards[0]?.balance || "";
-  const on = p.keyList?.find((k) => k.active), own = on && cards.find((q) => q.user === (on.name || on.masked));
-  return keysSum(cards) || own?.balance || "";
+  const sum = keysSum(cards);
+  if (sum) return sum;
+  const key = p.keyList?.find((k) => k.active);
+  const user = p.account ? p.account.user : key?.name || key?.masked;
+  return (user && cards.find((q) => q.user === user)?.balance) || "";
 }
 // markBalances puts it on the rows drawn, after the list or a read of
 // Usage's (app.js)
