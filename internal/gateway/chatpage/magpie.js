@@ -55,6 +55,17 @@
   }, true);
   new MutationObserver(release).observe(document.body, { childList: true });
 
+  var baseTitle = document.title;
+  function syncTitle() {
+    var heading = document.querySelector(".title-_5fa77, .title-cf83dc");
+    // document.title collapses ASCII whitespace on read, including spaces in a chat name.
+    var name = heading && heading.textContent.trim().replace(/[ \t\n\f\r]+/g, " ");
+    var title = name ? name + " · " + baseTitle : baseTitle;
+    if (document.title !== title) document.title = title;
+  }
+  syncTitle();
+  new MutationObserver(syncTitle).observe(document.body, { childList: true, subtree: true, characterData: true });
+
   // An image a model draws comes as a markdown image at magpie's image
   // file URL (chatTurn.draw), which the page's markdown shows as a link
   // with the URL for its text. The link shows the image instead, and

@@ -74,6 +74,16 @@ func TestChatPageCallsItselfMagpieChat(t *testing.T) {
 	}
 }
 
+func chatPageCSS(files map[string][]byte) []byte {
+	var css []byte
+	for name, b := range files {
+		if strings.HasPrefix(name, "static/css/") && strings.HasSuffix(name, ".css") {
+			css = append(css, b...)
+		}
+	}
+	return css
+}
+
 // magpie.js keeps a past conversation's "…" shown while its menu is open
 // by the release's own class names: they are the release's, a row's "…"
 // is hidden but on hover, and its menu is placed in <body>.
@@ -82,12 +92,7 @@ func TestChatPageMenuClasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var css []byte
-	for name, b := range files {
-		if strings.HasPrefix(name, "static/css/") && strings.HasSuffix(name, ".css") {
-			css = append(css, b...)
-		}
-	}
+	css := chatPageCSS(files)
 	js := string(chatPageJS)
 	for _, want := range []string{
 		`.action-ff6fc9{flex-shrink:0;margin-left:4px;display:none}`,
@@ -105,6 +110,27 @@ func TestChatPageMenuClasses(t *testing.T) {
 	}
 	if main := string(files[chatDemoMain]); !strings.Contains(main, `(0,tj.createPortal)((0,a.jsx)("div",{ref:o,className:sf.MK,style:u??void 0,role:"menu"`) {
 		t.Error("the history menu isn't put in <body> as magpie.js expects")
+	}
+}
+
+// A new chat-demo release can change either heading's generated class name.
+func TestChatPageTitleClasses(t *testing.T) {
+	files, err := chatPageFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := chatPageCSS(files)
+	for _, name := range []string{"title-_5fa77", "title-cf83dc"} {
+		selector := "." + name
+		if !bytes.Contains(css, []byte(selector+"{")) {
+			t.Errorf("the release's CSS has no %s", selector)
+		}
+		if !bytes.Contains(files[chatDemoMain], []byte(`"`+name+`"`)) {
+			t.Errorf("the release's JS doesn't name %s", name)
+		}
+		if !bytes.Contains(chatPageJS, []byte(selector)) {
+			t.Errorf("magpie.js doesn't name %s", selector)
+		}
 	}
 }
 
