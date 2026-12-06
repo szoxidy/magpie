@@ -8,26 +8,25 @@
 // one the editor's link starts (qianwenplan.js), and the card is read
 // again when it ends. A Baidu Cloud console's or a StepFun sign-in is
 // brought by a bookmarklet and pasted in the editor, so those open the
-// provider's editor, in the main window from the panel.
+// provider's editor, in the main window from the panel. An access-key
+// notice opens the same editor with Advanced expanded.
 const QWEN = /^(this plan's usage is told only to a sign-in on|signed out of) the Qwen AI platform/;
 const BROUGHT = /^signed out of the Baidu Cloud console|^signed out of StepFun|sign in to StepFun in the provider's settings$/;
 
-// quotaFix makes e, the notice of q, the way to its sign-in: on the Usage
-// page (page) a button after its words, before its refresh; in the
-// panel e itself, its words and lines as they were, a button to the
-// keyboard and to a screen reader as well
+// On the Usage page the action follows the notice, before its refresh.
+// In the panel the notice itself works by pointer and keyboard.
 window.quotaFix = (q, e, page) => {
   const id = q.provider, err = q.error || "";
   if (!e.isConnected) return;
   const qwen = id && QWEN.test(err);
-  if (!qwen && !(id && BROUGHT.test(err))) {
-    // the Usage page's card: the access key its plan needs (#1821), or
-    // the vendor's page for a balance it tells no key (seeAt)
-    const key = q.needsAccessKey && id;
-    if (!page || !(key || q.seeAt)) return;
-    const go = el("button", "quota-fix", t(key ? "Open settings" : "Open the console ↗"));
+  const brought = id && BROUGHT.test(err);
+  // A missing Qwen web sign-in also sets needsAccessKey.
+  const key = id && q.needsAccessKey && !qwen && !brought;
+  if (!qwen && !brought && !key) {
+    if (!page || !q.seeAt) return;
+    const go = el("button", "quota-fix", t("Open the console ↗"));
     go.type = "button";
-    go.onclick = (ev) => { ev.stopPropagation(); key ? openProvider(id, { advanced: true }) : api("open", { url: q.seeAt }).catch(() => {}); };
+    go.onclick = (ev) => { ev.stopPropagation(); api("open", { url: q.seeAt }).catch(() => {}); };
     return void at(e, go);
   }
   const b = page ? el("button", "quota-fix", t(qwen ? "Sign in" : "Open settings")) : e;
@@ -49,7 +48,11 @@ window.quotaFix = (q, e, page) => {
   b.onclick = async (ev) => {
     ev.stopPropagation();
     if (b.getAttribute("aria-disabled") === "true") return;
-    if (!qwen) return void (mode === "window" ? openProvider(id) : api("window/main?view=providers&edit=" + encodeURIComponent(id), {}).catch(statusErr));
+    if (!qwen) {
+      if (page) openProvider(id, { advanced: key });
+      else api("window/main?view=providers&edit=" + encodeURIComponent(id) + (key ? "&advanced=1" : ""), {}).catch(statusErr);
+      return;
+    }
     busy(true);
     try {
       await import("./qianwenplan.js");

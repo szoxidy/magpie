@@ -59,6 +59,33 @@ func TestMainView(t *testing.T) {
 	}
 }
 
+type mainWindowRecorder struct {
+	Windows
+	view string
+}
+
+func (w *mainWindowRecorder) ShowMain(view string) { w.view = view }
+
+func TestWindowMainProviderAdvanced(t *testing.T) {
+	host := &mainWindowRecorder{}
+	h := Handler(host, nil)
+	for _, tc := range []struct{ query, want string }{
+		{"view=providers&edit=volc+team&advanced=1", "providers&edit=volc+team&advanced=1"},
+		{"view=providers&edit=volc-plan", "providers&edit=volc-plan"},
+		{"view=providers&edit=volc-plan&advanced=0", "providers&edit=volc-plan"},
+		{"view=providers&advanced=1", "providers"},
+		{"view=providers&edit=bad%26id&advanced=1", "providers"},
+		{"view=settings&edit=volc-plan&advanced=1", "settings"},
+	} {
+		host.view = ""
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/api/window/main?"+tc.query, nil))
+		if r.Code != http.StatusNoContent || host.view != tc.want {
+			t.Errorf("%s: HTTP %d, ShowMain(%q), want HTTP 204, ShowMain(%q)", tc.query, r.Code, host.view, tc.want)
+		}
+	}
+}
+
 func TestRouteLookup(t *testing.T) {
 	sandboxHome(t)
 	old := served.Swap(nil)

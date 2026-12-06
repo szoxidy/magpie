@@ -400,10 +400,13 @@ func mainView(q url.Values) string {
 			view += "&q=" + url.QueryEscape(s)
 		}
 	case "providers":
-		// the panel's agent model list opening a provider it names as
-		// left out (agentleft.js): the window opens on its editor
+		// The panel opens the provider's editor. A plan asking for its
+		// access key opens Advanced, where the key is entered.
 		if id := q.Get("edit"); id != "" && mainName.MatchString(id) {
 			view += "&edit=" + url.QueryEscape(id)
+			if q.Get("advanced") == "1" {
+				view += "&advanced=1"
+			}
 		}
 	case "routing":
 		if id, err := strconv.ParseInt(q.Get("req"), 10, 64); err == nil && id > 0 {

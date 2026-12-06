@@ -126,7 +126,7 @@ function compactCard(q, first) {
     const e = el("span", "pq-sub err pc-wide", quotaError(q.error, q));
     e.title = q.error;
     card.append(e);
-    // a plan's web sign-in: the words are its button (quotafix.js)
+    // For a plan's web sign-in or access key, the words are its button.
     quotaFixAt(q, e);
     return card;
   }

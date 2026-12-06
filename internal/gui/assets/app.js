@@ -14017,10 +14017,9 @@ const SIGN_IN_GONE = /sign-in has (expired|lapsed)|sign in again/i;
 // the grants Alibaba's Token Plan asks of a RAM user's AccessKey (aliRAMHint): the editor's note and its card's refusal
 const ALI_RAM = "A RAM user's AccessKey needs AliyunTokenPlanReadOnlyAccess and AliyunBSSReadOnlyAccess, a custom policy allowing modelstudio:GenerateCLIAccessToken, and Administrator or Subscription plan in Model Studio → Account Management; the main account's needs none";
 
-// quotaFixAt: the fix one click from a card's notice e (quotafix.js): on
-// the Usage page (page) its access key or console too, and a plan's web
-// sign-in there and in the tray panel
-const quotaFixAt = (q, e, page) => (page && (q.needsAccessKey || q.seeAt) || /Qwen AI|Baidu Cloud console|StepFun/.test(q.error)) && import("./quotafix.js").then(() => quotaFix(q, e, page), () => {});
+// quotaFixAt: a card's access key or web sign-in one click from its notice
+// in the panel and on the Usage page (page), or the console on that page
+const quotaFixAt = (q, e, page) => (q.needsAccessKey || (page && q.seeAt) || /Qwen AI|Baidu Cloud console|StepFun/.test(q.error)) && import("./quotafix.js").then(() => quotaFix(q, e, page), () => {});
 function quotaError(err, q) {
   if (/^Claude Code: claude-tui: .{0,40}(stays on its first-run screens|shows its first-run notes)/.test(err)) return t("Finish Claude Code's first-run setup, then refresh. Run magpie claude-code to find its executable.");
   const tui = /^Claude Code: claude-tui: (.+?)(?:: |$)/m.exec(err) || /^(Claude Code's interactive mode said nothing[^(]*?) \(/.exec(err);
@@ -23006,6 +23005,7 @@ function syncURL() {
   if (view === "providers" && typeof editing === "string") q.set("edit", editing); else q.delete("edit");
   if (view === "settings") q.set("tab", setShown); else q.delete("tab");
   q.delete("q"); // Plugins' q is looked for once (start.js)
+  q.delete("advanced"); // opens the linked editor's fold once
   const s = q.size ? "?" + q : location.pathname;
   if (s !== location.search) history.replaceState(null, "", s);
 }
@@ -24364,4 +24364,7 @@ if (mode === "window" && params.get("import")) {
   }).catch(() => {});
 }
 if (mode === "window" && params.get("ask") === "quit") { params.delete("ask"); history.replaceState(null, "", "?" + params); askQuit(); }
-if (mode === "window" && params.get("view") === "providers" && params.get("edit")) editing = params.get("edit");
+if (mode === "window" && params.get("view") === "providers" && params.get("edit")) {
+  editing = params.get("edit");
+  if (params.get("advanced") === "1") advanced = { of: editing, open: true };
+}

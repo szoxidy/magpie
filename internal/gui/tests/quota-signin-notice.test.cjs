@@ -9,9 +9,9 @@
 // Baidu Cloud console's or StepFun's, brought by a bookmarklet in the
 // editor, opens that provider's editor in the main window. On the Usage
 // page those two get Open settings, to the editor itself, not Advanced.
-// A notice no web sign-in fixes stays text. In every language, Chromium
-// and WebKit. MAGPIE_ASSETS runs it on other assets (the old ones, to see
-// it fail).
+// An access-key notice opens the provider's Advanced in the main window
+// (#9169). Other read errors stay text. In every language, Chromium and
+// WebKit. MAGPIE_ASSETS runs it on other assets (the old ones, to see it fail).
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -20,25 +20,37 @@ const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets"));
 // the providers' own words (qianwen_plan.go, qianfan_plan.go, stepfun_plan.go,
-// volc_plan.go)
+// access_key_card.go)
 const QWEN = "this plan's usage is told only to a sign-in on the Qwen AI platform: sign in in Qwen Token Plan's settings";
 const BAIDU = "signed out of the Baidu Cloud console: sign in again in the provider's settings";
 const STEP = "StepFun didn't tell this key its Step Plan: sign in to StepFun in the provider's settings";
-const KEY = "this plan's usage is read with the account's access key: give its AccessKey ID and Secret in the provider's settings";
+const keyPlans = [
+  { id: "volc-plan", name: "Volcengine Ark", vendor: "volcengine" },
+  { id: "tencent-cloud", name: "Tencent Cloud", vendor: "tencent" },
+  { id: "alibaba-token-plan", name: "Alibaba Token Plan", vendor: "alibaba" },
+];
 const card = (provider, name, error, more = {}) => ({ provider, name, icon: "generic", plan: "Token Plan", error, windows: [], ...more });
 const quotas = [
   card("qwen-token-plan", "Qwen Token Plan", QWEN, { needsAccessKey: true }),
   card("qianfan-plan", "Baidu Qianfan", BAIDU),
   card("stepfun-plan", "StepFun Step Plan", STEP),
-  card("volc-plan", "Volcengine Plan", KEY, { needsAccessKey: true }),
+  ...keyPlans.map(({ id, name, vendor }) => {
+    const fields = vendor === "tencent" ? "SecretId and SecretKey" : "AccessKey ID and Secret";
+    return card(id, name, `this plan's usage is read with the account's access key: give its ${fields} in ${name}'s settings`, { needsAccessKey: true });
+  }),
+  card("kimi", "Kimi", "HTTP 503"),
 ];
 
 // each card's provider, as the list has it
-const provider = (q) => ({
-  id: q.provider, name: q.name, icon: "generic", chat: "https://" + q.provider + ".example.com/v1", responses: "", anthropic: "", catalog: "",
-  host: q.provider + ".example.com", models: [], agents: [], fallback: [], headers: {},
-  key: { set: true, masked: "sk-…1" }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "",
-});
+const provider = (q) => {
+  const plan = keyPlans.find((p) => p.id === q.provider);
+  return {
+    id: q.provider, name: q.name, icon: "generic", chat: "https://" + q.provider + ".example.com/v1", responses: "", anthropic: "", catalog: "",
+    host: q.provider + ".example.com", models: [], agents: [], fallback: [], headers: {},
+    key: { set: true, masked: "sk-…1" }, keyList: [], balanceToken: { takes: false, set: false }, proxy: "",
+    accessKey: plan && { vendor: plan.vendor, id: "", secretSet: false },
+  };
+};
 
 function serve(lang, posts, flow, panel) {
   const settings = { theme: "light", lang, tray: "panel", quotaLeft: false, currency: "usd" };
@@ -80,7 +92,7 @@ function serve(lang, posts, flow, panel) {
       return json({});
     }
     if (url.pathname === "/api/window/main") {
-      posts.push("POST " + url.pathname + url.search);
+      posts.push(route.request().method() + " " + url.pathname + url.search);
       return json({});
     }
     if (url.pathname.startsWith("/api/")) return json({});
@@ -102,10 +114,10 @@ const waitFor = async (page, posts, what) => {
   assert.ok(posts.includes(what), what + " in " + JSON.stringify(posts));
 };
 
-async function open(t, engine, lang, url, compact) {
+async function open(t, engine, lang, url, compact, width = 900) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   t.after(() => browser.close());
-  const ctx = await browser.newContext({ viewport: { width: url.includes("panel") ? 360 : 900, height: 800 }, reducedMotion: "reduce" });
+  const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: "reduce" });
   if (compact) await ctx.addInitScript(() => localStorage.setItem("magpie.panelCompact", "true"));
   const page = await ctx.newPage();
   page.setDefaultTimeout(8000);
@@ -120,15 +132,39 @@ async function open(t, engine, lang, url, compact) {
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const [lang, w] of Object.entries(words)) {
     for (const compact of [false, true]) {
-      test(`${engine} ${lang} panel${compact ? " Minimal" : ""}: a plan's sign-in notice is its button`, async (t) => {
-        const { page, errors, posts } = await open(t, engine, lang, "http://magpie.test/?mode=panel", compact);
+      test(`${engine} ${lang} panel${compact ? " Minimal" : ""}: a plan's notice opens its sign-in or access-key settings`, async (t) => {
+        const { page, errors, posts } = await open(t, engine, lang, "http://magpie.test/?mode=panel", compact, 360);
         await page.locator('#ptabs [data-ptab="usage"]').click();
         const notice = (id) => page.locator(`.pq-group[data-provider="${id}"] .pq-card .pq-sub.err` + (compact ? "" : " .pq-say"));
         // each made a button once quotafix.js is in
         for (const id of ["qwen-token-plan", "qianfan-plan", "stepfun-plan"]) await page.locator(`.pq-group[data-provider="${id}"] [role="button"].pq-fix`).waitFor();
-        // an access key is no web sign-in: its notice stays text
-        await notice("volc-plan").waitFor();
-        assert.equal(await page.locator('.pq-group[data-provider="volc-plan"] .pq-fix').count(), 0);
+        await notice("kimi").waitFor();
+        assert.equal(await notice("kimi").getAttribute("role"), null, "a read error with no action stays text");
+
+        const accessNotice = async (id) => {
+          const button = notice(id);
+          await button.waitFor();
+          await page.waitForFunction(({ id, compact }) => {
+            const selector = `.pq-group[data-provider="${id}"] .pq-card .pq-sub.err${compact ? "" : " .pq-say"}`;
+            return document.querySelector(selector)?.getAttribute("role") === "button";
+          }, { id, compact });
+          return button;
+        };
+        for (const width of [360, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          for (const { id } of keyPlans) {
+            const button = await accessNotice(id);
+            assert.equal(await button.getAttribute("role"), "button", `${id} at ${width}px: the access-key notice is a button`);
+            assert.equal(await button.getAttribute("title"), w.open);
+            assert.equal(await button.getAttribute("tabindex"), "0");
+            const [request] = await Promise.all([
+              page.waitForRequest((r) => new URL(r.url()).pathname === "/api/window/main"),
+              id === "tencent-cloud" && width === 1100 ? button.press("Space") : button.click(),
+            ]);
+            assert.equal(request.method(), "POST");
+            assert.deepEqual(Object.fromEntries(new URL(request.url()).searchParams), { view: "providers", edit: id, advanced: "1" });
+          }
+        }
 
         // Baidu's and StepFun's open the provider's editor in the main window
         await notice("qianfan-plan").click();
@@ -152,6 +188,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
     }
 
+    for (const width of [360, 1100]) {
+      test(`${engine} ${lang} ${width}px main: the panel link opens Advanced at the provider's access key`, async (t) => {
+        const { page, errors } = await open(t, engine, lang, "http://magpie.test/?view=providers&edit=volc-plan&advanced=1", false, width);
+        const fold = page.locator(".editor details.advanced");
+        await fold.waitFor();
+        assert.equal(await page.locator(".row.provider.selected").getAttribute("data-id"), "volc-plan");
+        assert.ok(await fold.evaluate((d) => d.open), "the provider's Advanced should be open");
+        assert.ok(await fold.locator(".volc-ak").isVisible(), "AccessKey ID is visible");
+        assert.ok(await fold.locator(".volc-sk").isVisible(), "the Secret is visible");
+
+        // The address now points to the ordinary editor. Opening it again
+        // uses the provider's own fold state.
+        const again = await page.context().newPage();
+        await again.goto(page.url());
+        assert.equal(await again.locator(".editor details.advanced").evaluate((d) => d.open), false);
+        assert.deepEqual(errors, []);
+      });
+    }
+
     test(`${engine} ${lang} Usage page: Baidu's and StepFun's sign-in notices open the editor`, async (t) => {
       // each in a window of its own: a reload drops fetches in flight, which
       // WebKit reports as errors, and the editor holds the page under it
@@ -163,6 +218,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await go.click();
         await page.waitForFunction((id) => new URLSearchParams(location.search).get("edit") === id && document.querySelector(".editor.roomy"), id);
         assert.equal(new URL(page.url()).searchParams.get("view"), "providers");
+        assert.equal(await page.locator(".editor details.advanced").evaluate((d) => d.open), false);
         assert.deepEqual(errors, []);
       }
     });
