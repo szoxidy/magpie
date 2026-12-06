@@ -23,13 +23,31 @@ const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname,
 // volc_plan.go)
 const QWEN = "this plan's usage is told only to a sign-in on the Qwen AI platform: sign in in Qwen Token Plan's settings";
 const BAIDU = "signed out of the Baidu Cloud console: sign in again in the provider's settings";
-const STEP = "StepFun didn't tell this key its Step Plan: sign in to StepFun in the provider's settings";
+const stepNotices = [
+  {
+    id: "stepfun-plan", name: "StepFun Step Plan",
+    en: "StepFun didn't tell this key its Step Plan: sign in to StepFun in the provider's settings",
+    zh: "StepFun 没有告诉此密钥它的 Step Plan 额度：请在服务商设置中登录 StepFun",
+    "zh-TW": "StepFun 沒有告訴這把金鑰它的 Step Plan 額度：請到供應商設定登入 StepFun",
+    ja: "StepFun はこのキーの Step Plan を通知しませんでした — プロバイダの設定で StepFun にサインインしてください",
+    de: "StepFun hat diesem Schlüssel seinen Step Plan nicht mitgeteilt — melden Sie sich in den Einstellungen des Anbieters bei StepFun an",
+  },
+  {
+    id: "stepfun-cn", name: "StepFun (China)",
+    en: "signed out of StepFun: sign in again in the provider's settings",
+    zh: "StepFun 登录已失效，请在服务商设置中重新登录",
+    "zh-TW": "StepFun 登入已失效，請到供應商設定重新登入",
+    ja: "StepFun からサインアウトしました — プロバイダの設定で再度サインインしてください",
+    de: "Von StepFun abgemeldet — melden Sie sich in den Einstellungen des Anbieters erneut an",
+  },
+];
 const KEY = "this plan's usage is read with the account's access key: give its AccessKey ID and Secret in the provider's settings";
 const card = (provider, name, error, more = {}) => ({ provider, name, icon: "generic", plan: "Token Plan", error, windows: [], ...more });
 const quotas = [
   card("qwen-token-plan", "Qwen Token Plan", QWEN, { needsAccessKey: true }),
   card("qianfan-plan", "Baidu Qianfan", BAIDU),
-  card("stepfun-plan", "StepFun Step Plan", STEP),
+  ...stepNotices.map((step) => card(step.id, step.name, step.en, { plan: "" })),
+  card("stepfun-other-key", "StepFun (other key)", "StepFun didn't tell this key its Step Plan", { plan: "" }),
   card("volc-plan", "Volcengine Plan", KEY, { needsAccessKey: true }),
 ];
 
@@ -123,19 +141,26 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       test(`${engine} ${lang} panel${compact ? " Minimal" : ""}: a plan's sign-in notice is its button`, async (t) => {
         const { page, errors, posts } = await open(t, engine, lang, "http://magpie.test/?mode=panel", compact);
         await page.locator('#ptabs [data-ptab="usage"]').click();
-        const notice = (id) => page.locator(`.pq-group[data-provider="${id}"] .pq-card .pq-sub.err` + (compact ? "" : " .pq-say"));
-        // each made a button once quotafix.js is in
-        for (const id of ["qwen-token-plan", "qianfan-plan", "stepfun-plan"]) await page.locator(`.pq-group[data-provider="${id}"] [role="button"].pq-fix`).waitFor();
-        // an access key is no web sign-in: its notice stays text
-        await notice("volc-plan").waitFor();
-        assert.equal(await page.locator('.pq-group[data-provider="volc-plan"] .pq-fix').count(), 0);
+        const panelCard = (id) => page.locator(`.pq-card[data-card="${id}"]`);
+        const notice = (id) => panelCard(id).locator('[role="button"].pq-fix');
+        await notice("qwen-token-plan").waitFor();
+        // An access key or a StepFun reading without a sign-in hint stays plain text.
+        for (const id of ["volc-plan", "stepfun-other-key"]) {
+          await panelCard(id).locator(".pq-sub.err").waitFor();
+          assert.equal(await notice(id).count(), 0);
+        }
 
         // Baidu's and StepFun's open the provider's editor in the main window
         await notice("qianfan-plan").click();
         await waitFor(page, posts, "POST /api/window/main?view=providers&edit=qianfan-plan");
-        await notice("stepfun-plan").focus();
-        await page.keyboard.press("Enter");
-        await waitFor(page, posts, "POST /api/window/main?view=providers&edit=stepfun-plan");
+        for (const step of stepNotices) {
+          const msg = notice(step.id);
+          assert.equal(await msg.textContent(), step[lang]);
+          assert.equal(await msg.getAttribute("title"), step.en);
+          await msg.focus();
+          await page.keyboard.press("Enter");
+          await waitFor(page, posts, "POST /api/window/main?view=providers&edit=" + step.id);
+        }
 
         // the Qwen AI platform's signs in from here, and waits on the approval
         const qwen = notice("qwen-token-plan");
@@ -152,19 +177,29 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
     }
 
-    test(`${engine} ${lang} Usage page: Baidu's and StepFun's sign-in notices open the editor`, async (t) => {
-      // each in a window of its own: a reload drops fetches in flight, which
-      // WebKit reports as errors, and the editor holds the page under it
-      for (const id of ["qianfan-plan", "stepfun-plan"]) {
+    for (const notice of [{ id: "qianfan-plan" }, ...stepNotices]) {
+      const id = notice.id;
+      test(`${engine} ${lang} Usage page: ${id}'s sign-in notice opens the editor`, async (t) => {
         const { page, errors } = await open(t, engine, lang, "http://magpie.test/?view=usage", false);
-        const go = page.locator(`.subscription-card[data-provider="${id}"] .subscription-error .quota-fix`);
+        const msg = page.locator(`.subscription-card[data-provider="${id}"] .subscription-error`);
+        const go = msg.locator(".quota-fix");
         await go.waitFor();
+        if (notice.en) {
+          assert.equal((await msg.textContent()).trim(), notice[lang] + " " + w.open);
+          assert.equal(await msg.getAttribute("title"), notice.en);
+          const switchView = page.locator("#quotaView .opt:not(.on)");
+          await switchView.click();
+          const cell = page.locator(`.qt tr[data-provider="${id}"] .qt-msg`);
+          assert.equal(await cell.textContent(), notice[lang]);
+          assert.equal(await cell.getAttribute("title"), notice.en);
+          await switchView.click();
+        }
         assert.equal((await go.textContent()).trim(), w.open);
         await go.click();
         await page.waitForFunction((id) => new URLSearchParams(location.search).get("edit") === id && document.querySelector(".editor.roomy"), id);
         assert.equal(new URL(page.url()).searchParams.get("view"), "providers");
         assert.deepEqual(errors, []);
-      }
-    });
+      });
+    }
   }
 }

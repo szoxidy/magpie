@@ -42,7 +42,7 @@ window.quotaFix = (q, e, page) => {
       b.click();
     };
   }
-  b.title = qwen ? t("Sign in to the Qwen AI platform ↗") : t("Open settings");
+  if (page) b.title = qwen ? t("Sign in to the Qwen AI platform ↗") : t("Open settings");
   const busy = (on) => page ? (b.disabled = on) : b.setAttribute("aria-disabled", on);
   const wait = () => { busy(true); b.textContent = t("Approve the sign-in in your browser…"); };
   if (qwen && window.qianwenPending?.(id)) wait();

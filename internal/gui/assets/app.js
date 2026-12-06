@@ -14047,6 +14047,9 @@ function quotaError(err, q) {
   // a Baidu Qianfan Token Plan Personal (qianfan_plan.go)
   if (/^signed out of the Baidu Cloud console/.test(err)) return t("Signed out of the Baidu Cloud console — bring a new sign-in in the provider's settings");
   if (/^this Baidu Cloud account has no Token Plan Personal$/.test(err)) return t("This Baidu Cloud account has no Token Plan Personal");
+  // a StepFun Step Plan (stepfun_plan.go)
+  if (err === "signed out of StepFun: sign in again in the provider's settings") return t(err);
+  if (err === "StepFun didn't tell this key its Step Plan: sign in to StepFun in the provider's settings") return t(err);
   // ZCode with no plan left, not a failed read (#1001)
   if (/^this account has no GLM Coding Plan, and ZCode's Start Plan has ended or was never started$/.test(err)) return t("ZCode: no GLM Coding Plan, and no free Start Plan — subscribe to a GLM Coding Plan to use this account");
   // an OpenCode Go key's windows (planquota.go)
