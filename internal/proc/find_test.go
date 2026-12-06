@@ -1,7 +1,9 @@
 package proc
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -127,6 +129,164 @@ func TestToolInNPMShShimAlone(t *testing.T) {
 	if got := toolIn("claude", "linux", []string{npm}); got != filepath.Join(npm, "claude") {
 		t.Errorf("linux: %q", got)
 	}
+}
+
+func TestFindToolWindowsPATHEXT(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows npm shims and PATHEXT")
+	}
+	sh, err := os.ReadFile(filepath.Join("testdata", "npm-sh-shim-claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"":     sh,
+		".ps1": []byte("Write-Output 'PowerShell'\r\n"),
+		".cmd": []byte("@echo %~1\r\n"),
+		".exe": []byte("MZ"),
+	}
+	install := func(exts ...string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "npm global")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, ext := range exts {
+			if err := os.WriteFile(filepath.Join(dir, "claude"+ext), files[ext], 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	npm := install("", ".ps1", ".cmd")
+	native := install("", ".ps1", ".cmd", ".exe")
+	script := install(".ps1")
+	cmd, exe := filepath.Join(npm, "claude.cmd"), filepath.Join(native, "claude.exe")
+	const ps1First = ".COM;.EXE;.BAT;.PS1;.CMD"
+	t.Cleanup(Forget)
+	for _, tc := range []struct {
+		name, path, pathExt string
+		want                []string
+	}{
+		{"ps1 before cmd", npm, ps1First, []string{cmd}},
+		{"cmd before ps1", npm, ".COM;.EXE;.BAT;.CMD;.PS1", []string{cmd}},
+		{"exe first", native, ps1First, []string{exe}},
+		{"cmd before exe", native, "pS1;CmD;eXe", []string{filepath.Join(native, "claude.cmd")}},
+		{"ps1 alone", script, ps1First, nil},
+		{"cmd omitted", npm, ".EXE;.PS1", nil},
+		{"PATH order", joinList([]string{script, npm, native}), ps1First, []string{cmd, exe}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			t.Setenv("PATHEXT", tc.pathExt)
+			var first string
+			if len(tc.want) > 0 {
+				first = tc.want[0]
+			}
+			if got := FindTools("claude"); !slices.Equal(got, tc.want) {
+				t.Errorf("FindTools = %q, want %q", got, tc.want)
+			}
+			if got := FindTool("claude"); got != first {
+				t.Errorf("FindTool = %q, want %q", got, first)
+			} else if got == cmd {
+				for _, name := range []string{got, "claude"} {
+					out, err := Command(name, "two words").CombinedOutput()
+					if err != nil || strings.TrimSpace(string(out)) != "two words" {
+						t.Errorf("running %q: %q, %v", name, out, err)
+					}
+				}
+			}
+			if got, err := LookPath("claude"); got != first || (err == nil) != (first != "") {
+				t.Errorf("LookPath = %q, %v; want %q", got, err, first)
+			}
+		})
+	}
+	t.Run("relative PATH entry", func(t *testing.T) {
+		Forget()
+		t.Chdir(filepath.Dir(npm))
+		t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+		t.Setenv("GODEBUG", "execerrdot=1")
+		t.Setenv("PATH", joinList([]string{script, filepath.Base(npm), native}))
+		t.Setenv("PATHEXT", ps1First)
+		want := filepath.Join(filepath.Base(npm), "claude.cmd")
+		if got, err := LookPath("claude"); got != want || !errors.Is(err, exec.ErrDot) {
+			t.Errorf("LookPath through a relative PATH entry = %q, %v; want %q, ErrDot", got, err, want)
+		}
+		if c := Command("claude", "two words"); c.Path != want || !errors.Is(c.Err, exec.ErrDot) {
+			t.Errorf("Command through a relative PATH entry = %q, %v; want %q, ErrDot", c.Path, c.Err, want)
+		}
+	})
+	t.Run("relative PATH entry with execerrdot=0", func(t *testing.T) {
+		Forget()
+		t.Chdir(filepath.Dir(npm))
+		t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+		t.Setenv("GODEBUG", "execerrdot=1,execerrdot=0")
+		t.Setenv("PATH", joinList([]string{script, filepath.Base(npm), native}))
+		t.Setenv("PATHEXT", ps1First)
+		want := filepath.Join(filepath.Base(npm), "claude.cmd")
+		if got, err := LookPath("claude"); err != nil || got != want {
+			t.Errorf("LookPath with execerrdot=0 = %q, %v; want %q", got, err, want)
+		}
+		if out, err := Command("claude", "two words").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "two words" {
+			t.Errorf("running claude with execerrdot=0: %q, %v", out, err)
+		}
+	})
+	t.Run("relative ps1 before absolute cmd", func(t *testing.T) {
+		Forget()
+		t.Chdir(filepath.Dir(script))
+		t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+		t.Setenv("GODEBUG", "execerrdot=1")
+		t.Setenv("PATH", joinList([]string{filepath.Base(script), npm}))
+		t.Setenv("PATHEXT", ps1First)
+		if got, err := LookPath("claude"); err != nil || got != cmd {
+			t.Errorf("LookPath past relative ps1 = %q, %v; want %q", got, err, cmd)
+		}
+		if got := FindTool("claude"); got != cmd {
+			t.Errorf("FindTool past relative ps1 = %q, want %q", got, cmd)
+		}
+		if out, err := Command("claude", "two words").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "two words" {
+			t.Errorf("running claude past relative ps1: %q, %v", out, err)
+		}
+	})
+	t.Run("implicit cwd ps1 before absolute cmd", func(t *testing.T) {
+		Forget()
+		if old, ok := os.LookupEnv("NoDefaultCurrentDirectoryInExePath"); ok {
+			t.Cleanup(func() { os.Setenv("NoDefaultCurrentDirectoryInExePath", old) })
+			os.Unsetenv("NoDefaultCurrentDirectoryInExePath")
+		}
+		t.Chdir(script)
+		t.Setenv("GODEBUG", "execerrdot=1")
+		t.Setenv("PATH", npm)
+		t.Setenv("PATHEXT", ps1First)
+		if got, err := LookPath("claude"); err != nil || got != cmd {
+			t.Errorf("LookPath past cwd ps1 = %q, %v; want %q", got, err, cmd)
+		}
+		if out, err := Command("claude", "two words").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "two words" {
+			t.Errorf("running claude past cwd ps1: %q, %v", out, err)
+		}
+	})
+	t.Run("same file via relative and absolute PATH", func(t *testing.T) {
+		Forget()
+		t.Chdir(filepath.Dir(npm))
+		t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+		t.Setenv("GODEBUG", "execerrdot=1")
+		t.Setenv("PATH", joinList([]string{filepath.Base(npm), npm}))
+		t.Setenv("PATHEXT", ps1First)
+		if got, err := LookPath("claude"); err != nil || got != cmd {
+			t.Errorf("LookPath matching same file in abs PATH = %q, %v; want %q", got, err, cmd)
+		}
+	})
+	t.Run("explicit relative path", func(t *testing.T) {
+		Forget()
+		t.Chdir(filepath.Dir(npm))
+		t.Setenv("GODEBUG", "execerrdot=1")
+		t.Setenv("PATHEXT", ps1First)
+		rel := filepath.Join(filepath.Base(npm), "claude")
+		want := rel + ".cmd"
+		if got, err := LookPath(rel); err != nil || got != want {
+			t.Errorf("LookPath(%q) = %q, %v; want %q", rel, got, err, want)
+		}
+	})
 }
 
 // Every claude on the machine is found, first on PATH first, one program

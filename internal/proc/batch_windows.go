@@ -26,6 +26,7 @@ import (
 // Microsoft's C runtime since 2008, node among them; Go's own parser reads
 // it the older way.
 func batch(cmd *exec.Cmd) {
+	cmd.Path, cmd.Err = skipPowerShell(cmd.Args[0], cmd.Path, cmd.Err)
 	if cmd.Err != nil || cmd.Path == "" {
 		return
 	}

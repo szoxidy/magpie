@@ -59,10 +59,8 @@ type lookAnswer struct {
 	err  error
 }
 
-// LookPath is exec.LookPath, with a version manager's wrapper script found
-// there given as the program it runs (Unwrap). Where it is on PATH is kept
-// while the PATH folders are unchanged (Look); Unwrap keeps its own answer
-// by the script's size and time.
+// LookPath is Look with a version manager's wrapper script given as the
+// program it runs. Unwrap keeps its answer by the script's size and time.
 func LookPath(name string) (string, error) {
 	p, err := Look(name)
 	if err != nil {
@@ -71,8 +69,8 @@ func LookPath(name string) (string, error) {
 	return Unwrap(name, p), nil
 }
 
-// Look is exec.LookPath as it is, a wrapper script given as itself, the
-// answer kept while the PATH folders are unchanged.
+// Look finds a command on PATH, skipping PowerShell scripts on Windows and
+// leaving wrappers in place. The answer is kept while the folders are unchanged.
 func Look(name string) (string, error) {
 	a := looked("look\x00"+name, func() lookAnswer {
 		p, err := lookPath(name)

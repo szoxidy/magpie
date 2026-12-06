@@ -29,8 +29,117 @@ import (
 // for a command that may be there; the tests count both.
 var (
 	listingRead  int
-	execLookPath = exec.LookPath
+	execLookPath = executableLookPath
 )
+
+// executableLookPath skips .ps1 results from Windows command lookup. npm
+// installs one beside its batch shim, but Windows can't start the PowerShell
+// script directly.
+func executableLookPath(name string) (string, error) {
+	path, err := exec.LookPath(name)
+	return skipPowerShell(name, path, err)
+}
+
+func skipPowerShell(name, path string, lookErr error) (string, error) {
+	if runtime.GOOS != "windows" || !strings.EqualFold(filepath.Ext(path), ".ps1") || lookErr != nil && !errors.Is(lookErr, exec.ErrDot) {
+		return path, lookErr
+	}
+
+	// Keep PATH order between folders and PATHEXT order within each folder,
+	// recomputing ErrDot against the candidate actually found (Go's
+	// exec.LookPath semantics, including GODEBUG=execerrdot=0 and SameFile).
+	exts := pathExtsNoPS1()
+	if strings.ContainsAny(name, `:\/`) {
+		base := name
+		if ext := filepath.Ext(base); strings.EqualFold(ext, ".ps1") {
+			base = strings.TrimSuffix(base, ext)
+		}
+		if f := firstExecutable(base, exts); f != "" {
+			return f, nil
+		}
+		return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
+	}
+
+	file := name
+	if ext := filepath.Ext(file); strings.EqualFold(ext, ".ps1") {
+		file = strings.TrimSuffix(file, ext)
+	}
+	var (
+		dotf   string
+		dotErr error
+	)
+	errDot := execErrDot()
+	for _, d := range pathDirs() {
+		if d == "" {
+			continue
+		}
+		f := firstExecutable(filepath.Join(d, file), exts)
+		if f == "" {
+			continue
+		}
+		if dotErr != nil {
+			dotfi, dotfiErr := os.Lstat(dotf)
+			fi, fiErr := os.Lstat(f)
+			if dotfiErr != nil || fiErr != nil || !os.SameFile(dotfi, fi) {
+				return dotf, dotErr
+			}
+		}
+		if !filepath.IsAbs(f) && errDot {
+			if dotErr == nil {
+				dotf, dotErr = f, &exec.Error{Name: name, Err: exec.ErrDot}
+			}
+			continue
+		}
+		return f, nil
+	}
+	if dotErr != nil {
+		return dotf, dotErr
+	}
+	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
+func pathExtsNoPS1() []string {
+	x := os.Getenv("PATHEXT")
+	if x == "" {
+		return []string{".com", ".exe", ".bat", ".cmd"}
+	}
+	var exts []string
+	for ext := range strings.SplitSeq(strings.ToLower(x), ";") {
+		if ext == "" {
+			continue
+		}
+		if ext[0] != '.' {
+			ext = "." + ext
+		}
+		if ext == ".ps1" {
+			continue
+		}
+		exts = append(exts, ext)
+	}
+	return exts
+}
+
+func firstExecutable(base string, exts []string) string {
+	for _, ext := range exts {
+		candidate := base + ext
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// execErrDot reports whether Go's exec.LookPath returns exec.ErrDot for
+// relative PATH matches (disabled only when GODEBUG sets execerrdot=0).
+func execErrDot() bool {
+	errDot := true
+	for part := range strings.SplitSeq(os.Getenv("GODEBUG"), ",") {
+		if k, v, ok := strings.Cut(part, "="); ok && k == "execerrdot" {
+			errDot = v != "0"
+		}
+	}
+	return errDot
+}
 
 var listings struct {
 	sync.Mutex
