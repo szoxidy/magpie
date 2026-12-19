@@ -79,6 +79,7 @@ import (
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/beat"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
@@ -695,9 +696,27 @@ const ombKeepEvery = 30 * time.Second
 func KeepOpenMausBotListed(ctx context.Context) { keepOMBListed(ctx, ombKeepEvery) }
 
 // keepOMBListed is KeepOpenMausBotListed at an interval the tests can
-// shorten; a failure is said once, not every round.
+// shorten; a failure is said once, not every round. OpenMausBot's config
+// save wakes a round too, because it writes the list it held over magpie's.
 func keepOMBListed(ctx context.Context, every time.Duration) {
 	said := ""
+	changed := make(chan struct{}, 1)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("OpenMausBot: finding home: %v", err)
+		return
+	}
+	go func() {
+		tell := func() {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+		if err := filememo.Follow(ctx, tell, openMausBot(home).Path); err != nil {
+			log.Printf("OpenMausBot: following config.json: %v", err)
+		}
+	}()
 	for {
 		msg := ""
 		if err := ombListedOnce(); err != nil {
@@ -711,6 +730,7 @@ func keepOMBListed(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-beat.Next(every):
+		case <-changed:
 		}
 	}
 }
