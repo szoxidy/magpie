@@ -160,3 +160,68 @@ func TestLlamaCppChatTemplateEffort(t *testing.T) {
 		t.Errorf("added reasoning to a reasonless model: %v", got)
 	}
 }
+
+func TestLlamaCppMessagesTemplateOff(t *testing.T) {
+	fresh(t)
+	var sent atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"qwen.gguf","owned_by":"llamacpp"}]}`)
+		case "/props":
+			fmt.Fprint(w, `{"model_alias":"qwen.gguf","chat_template_caps":{"supports_reasoning_effort":true,"reasoning_effort_levels":["low","high","xhigh"]},"chat_template":"{%- elif enable_thinking -%}{%- else -%}{%- set effort = 'off' -%}{%- endif -%}"}`)
+		case "/v1/messages":
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			sent.Store(req)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","model":"qwen.gguf","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := provider.Provider{ID: "llamacpp", Name: "llama.cpp", Preset: provider.LlamaCppPreset,
+		Chat: srv.URL + "/v1", Anthropic: srv.URL, Models: []string{"qwen.gguf"}}
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Fetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	r := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"llamacpp/qwen.gguf","max_tokens":64,"thinking":{"type":"disabled"},"messages":[{"role":"user","content":"Hi"}]}`))
+	req.Header.Set("anthropic-version", "2023-06-01")
+	New().Handler().ServeHTTP(r, req)
+	if r.Code != http.StatusOK {
+		t.Fatalf("Messages request failed: %d %s", r.Code, r.Body)
+	}
+	got, _ := sent.Load().(map[string]any)
+	kw, _ := got["chat_template_kwargs"].(map[string]any)
+	if kw["enable_thinking"] != false || kw["reasoning_effort"] != "off" {
+		t.Fatalf("template kwargs = %v, want thinking disabled with effort off", kw)
+	}
+
+	r = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"llamacpp/qwen.gguf","max_tokens":64,"thinking":{"type":"disabled"},"output_config":{"effort":"low"},"messages":[{"role":"user","content":"Hi"}]}`))
+	req.Header.Set("anthropic-version", "2023-06-01")
+	New().Handler().ServeHTTP(r, req)
+	if r.Code != http.StatusOK {
+		t.Fatalf("Messages request with output_config failed: %d %s", r.Code, r.Body)
+	}
+	got, _ = sent.Load().(map[string]any)
+	kw, _ = got["chat_template_kwargs"].(map[string]any)
+	config, _ := got["output_config"].(map[string]any)
+	if kw["enable_thinking"] != false || kw["reasoning_effort"] != "off" {
+		t.Fatalf("template kwargs with output_config = %v, want thinking disabled with effort off", kw)
+	}
+	if _, ok := config["effort"]; ok {
+		t.Fatalf("output_config effort was not moved to template kwargs: %v", config)
+	}
+}
