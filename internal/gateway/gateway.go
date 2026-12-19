@@ -6421,6 +6421,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// account (restSlow)
 			call.Status, call.Error = http.StatusGatewayTimeout, fmt.Sprintf("%s: no first token in %ds", c.p.Name, firstToken)
 			try.Status, try.Error, try.Fail = call.Status, call.Error, failSlow
+			if isGroup && !last {
+				cands = append(cands[:i+1:i+1], slowMates(cands[i+1:], c)...)
+			}
 			// a member left out as resting only for a while (briefLeftOf)
 			// is asked next, as after a failure, before the last one is
 			// asked again (#9166): it is not the last one left

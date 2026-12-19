@@ -3624,6 +3624,30 @@ func matesLast(left []candidate, c candidate) {
 	copy(left, append(others, mates...))
 }
 
+// slowEndpoint is the API and base a candidate uses for its model. Keys or
+// accounts of one member can have different endpoints, especially when a key
+// is limited to one protocol.
+func slowEndpoint(c candidate) string {
+	proto := c.p.Native(c.model)
+	if proto == "" {
+		proto = nativeProto(c.p)
+	}
+	return string(proto) + "\x00" + c.p.Base(proto)
+}
+
+// slowMates leaves out the other candidates of c's member on the same
+// endpoint, when another group member remains. The key that stalled keeps its
+// own slow-start run and rest.
+func slowMates(left []candidate, c candidate) []candidate {
+	if !slices.ContainsFunc(left, func(x candidate) bool { return x.member != c.member }) {
+		return left
+	}
+	endpoint := slowEndpoint(c)
+	return slices.DeleteFunc(left, func(x candidate) bool {
+		return x.member == c.member && x.p.ID == c.p.ID && x.model == c.model && x.effort == c.effort && slowEndpoint(x) == endpoint
+	})
+}
+
 // holdWriter keeps an error reply back while another provider may still
 // answer: headers and body wait until release, or are dropped for the next
 // try. Anything else goes straight through — but for a stream, only once
