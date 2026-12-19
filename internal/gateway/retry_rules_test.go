@@ -255,6 +255,52 @@ func TestRetryCountKeepsMagpiesPauses(t *testing.T) {
 	}
 }
 
+func TestRetryRulesCarriedWait(t *testing.T) {
+	for _, x := range []struct {
+		name   string
+		rules  retryRules
+		header http.Header
+		body   []byte
+		wait   time.Duration
+		again  bool
+	}{
+		{
+			name:  "default rules stop for a long carried wait",
+			rules: retryRules{count: -1},
+			body:  []byte(`{"error":{"code":"server_is_overloaded","headers":{"retry-after":"371"}}}`),
+		},
+		{
+			name:  "listed codes stop for a long carried wait",
+			rules: retryRules{count: -1, retry: codesOf("500-599"), retrySet: true},
+			body:  []byte(`{"error":{"code":"server_is_overloaded","headers":{"retry-after":"371"}}}`),
+		},
+		{
+			name:  "listed codes use a short carried wait",
+			rules: retryRules{count: -1, retry: codesOf("500-599"), retrySet: true},
+			body:  []byte(`{"error":{"code":"server_is_overloaded","headers":{"retry-after":"2"}}}`),
+			wait:  2 * time.Second,
+			again: true,
+		},
+		{
+			name:   "http header takes precedence",
+			rules:  retryRules{count: -1, retry: codesOf("500-599"), retrySet: true},
+			header: http.Header{"Retry-After": {"3"}},
+			body:   []byte(`{"error":{"code":"server_is_overloaded","headers":{"retry-after":"371"}}}`),
+			wait:   3 * time.Second,
+			again:  true,
+		},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			wait, ok := x.rules.asksAgain(529, x.header, x.body, 0, func(n int) (time.Duration, bool) {
+				return passing(529, x.header, x.body, n)
+			})
+			if wait != x.wait || ok != x.again {
+				t.Fatalf("got %s, %v, want %s, %v", wait, ok, x.wait, x.again)
+			}
+		})
+	}
+}
+
 func TestParseCodes(t *testing.T) {
 	spans, err := settings.ParseCodes(" 429，500-503; 529 ")
 	if err != nil || !settings.CodesHave(spans, 429) || !settings.CodesHave(spans, 502) || settings.CodesHave(spans, 504) || !settings.CodesHave(spans, 529) {
