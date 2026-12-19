@@ -88,13 +88,15 @@ func TestBalanceParts(t *testing.T) {
 func TestBalanceFieldTime(t *testing.T) {
 	year := time.Now().Year() + 1
 	local := time.Date(year, 12, 10, 0, 0, 0, 0, time.Local)
-	body := []byte(`{"quota":{"resetsAt":` + strconv.FormatInt(local.Unix(), 10) + `,"resetsMs":` + strconv.FormatInt(local.UnixMilli(), 10) + `,"text":"` + local.Format(time.RFC3339) + `","day":"` + strconv.Itoa(year) + `-12-10"},"n":5}`)
+	body := []byte(`{"quota":{"resetsAt":` + strconv.FormatInt(local.Unix(), 10) + `,"resetsMs":` + strconv.FormatInt(local.UnixMilli(), 10) + `,"text":"` + local.Format(time.RFC3339) + `","day":"` + strconv.Itoa(year) + `-12-10"},"pool":{"accounts":[{"w5h":{"reset_at":` + strconv.FormatInt(local.Unix(), 10) + `}}]},"n":5}`)
 	date := strconv.Itoa(year) + "-12-10"
 	for _, c := range []struct{ path, want string }{
 		{"quota.resetsAt@", date},
 		{"quota.resetsMs@", date},
 		{"quota.text@", date},
 		{"quota.day@", date},
+		{"pool.accounts[0].w5h.reset_at@", date},
+		{"pool.accounts.*.w5h.reset_at@", date},
 		{"重置: quota.resetsAt@; n: n", "重置 " + date + " · n 5.00"},
 	} {
 		if got, err := readBalancePath(body, c.path); err != nil || got != c.want {

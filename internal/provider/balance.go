@@ -1126,7 +1126,8 @@ func readAiHubMixAccount(b []byte) (string, error) {
 }
 
 // readBalancePath picks the amount out of a reply by a dotted path, array
-// items by their index: "data.total_available", "balance_infos.0.total_balance".
+// items by their index: "data.total_available", "balance_infos.0.total_balance"
+// or "balance_infos[0].total_balance".
 // It can be sums of paths and numbers, with + - * / and brackets, for a
 // relay counting in its own units ("data.total_available / 500000") or
 // telling what was used of a plan ("(1 - credits.monthlyCredits / 70) %").
@@ -1328,7 +1329,8 @@ func readBalanceNumber(b []byte, path string) (n float64, sign string, percent b
 }
 
 // readBalanceTime is what a balance field's part ending in "@" shows of the
-// reply, at the dotted path it names: a time. It is a Unix time in seconds
+// reply, at the path it names: a time. An index or a wildcard that finds one
+// item can lead to it. It is a Unix time in seconds
 // (or in milliseconds, when it is past 1e11), a number or a string of one,
 // or a date in RFC 3339 or in a date alone; it shows as its date in
 // figures (2026-12-10), or as its time of day (09:30) on the day it falls
@@ -1358,11 +1360,14 @@ func readBalanceClock(b []byte, path string) (time.Time, error) {
 		return time.Time{}, errors.New("the reply is not JSON")
 	}
 	e := &balanceExpr{src: path, reply: reply}
-	v, err := e.at(path)
+	vs, _, err := e.all(path)
 	if err != nil {
 		return time.Time{}, err
 	}
-	t, err := balanceClock(v)
+	if len(vs) != 1 {
+		return time.Time{}, fmt.Errorf("%q is several values: put it in sum(), max(), min() or count()", path)
+	}
+	t, err := balanceClock(vs[0])
 	if err != nil {
 		return time.Time{}, fmt.Errorf("%q in the reply is not a time: %w", path, err)
 	}
@@ -1745,6 +1750,7 @@ func (e *balanceExpr) all(path string) ([]any, bool, error) {
 // or an object when it does.
 type balanceSegment struct {
 	key   string
+	index string
 	tests []balanceTest
 }
 
@@ -1763,8 +1769,11 @@ func (s balanceSegment) step(v any) []any {
 	} else if s.key != "" {
 		v = balanceChild(v, s.key)
 	}
+	if s.index != "" {
+		v = balanceChild(v, s.index)
+	}
 	if len(s.tests) == 0 {
-		if s.key == "*" {
+		if s.key == "*" && s.index == "" {
 			return v.([]any)
 		}
 		return []any{v}
@@ -1836,7 +1845,8 @@ func balanceItems(v any) []any {
 	return []any{}
 }
 
-// balanceSegments splits a path at its dots, a "[…]" test kept whole.
+// balanceSegments splits a path at its dots, a bracketed index or test kept
+// whole.
 func balanceSegments(path string) ([]balanceSegment, error) {
 	var out []balanceSegment
 	for rest := path; ; {
@@ -1873,6 +1883,11 @@ func balanceSegmentOf(raw, path string) (balanceSegment, error) {
 		body, after, ok := strings.Cut(tests, "]")
 		if !ok {
 			return s, errors.New("the balance path has a [ without its ]")
+		}
+		if index, err := strconv.Atoi(strings.TrimSpace(body)); err == nil && index >= 0 && s.index == "" && len(s.tests) == 0 {
+			s.index = strconv.Itoa(index)
+			tests = strings.TrimPrefix(after, "[")
+			continue
 		}
 		t := balanceTest{}
 		left, want, ok := strings.Cut(body, "=")
