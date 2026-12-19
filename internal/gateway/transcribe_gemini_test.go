@@ -234,11 +234,54 @@ func TestGeminiTranscriptSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 	segs := tr.segments()
-	if len(tr.words) != 3 || len(segs) != 2 || segs[0].text != "你好 喜鹊" || segs[0].end != 1.0 || segs[1].text != "今天" || segs[1].start != 2.5 {
+	if len(tr.words) != 3 || len(segs) != 2 || segs[0].text != "你好 喜鹊" || segs[0].end != time.Second || segs[1].text != "今天" || segs[1].start != 2500*time.Millisecond {
 		t.Fatalf("words %+v, segments %+v", tr.words, segs)
 	}
 	if _, err := readGeminiTranscript([]byte(`{"status":"failed","steps":[]}`)); err == nil || !strings.Contains(err.Error(), "failed") {
 		t.Fatalf("a failed interaction: %v", err)
+	}
+}
+
+func TestGeminiTranscribeExactPause(t *testing.T) {
+	const reply = `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"one two","annotations":[` +
+		`{"type":"word_info","text":"one","start_offset":"0.100s","end_offset":%q,"start_index":0,"end_index":3},` +
+		`{"type":"word_info","text":"two","start_offset":%q,"end_offset":"1.900s","start_index":4,"end_index":7}]}]}]}`
+	for _, tc := range []struct {
+		end, start string
+		want       int
+	}{
+		{"0.400s", "1.399s", 1},
+		{"0.400s", "1.399999999s", 1},
+		{"0.400s", "1.400s", 2},
+		{"0.500s", "1.500s", 2},
+		{"0.400s", "1.401s", 2},
+	} {
+		t.Run(tc.end+"-"+tc.start, func(t *testing.T) {
+			tr, err := readGeminiTranscript([]byte(fmt.Sprintf(reply, tc.end, tc.start)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			verbose, _ := tr.openAI("verbose_json", "", false)
+			segs := gjson.GetBytes(verbose, "segments").Array()
+			if len(segs) != tc.want || segs[0].Get("start").Float() != 0.1 || segs[tc.want-1].Get("end").Float() != 1.9 {
+				t.Errorf("want %d segments from 0.1s to 1.9s, got %s", tc.want, verbose)
+			}
+
+			wantSRT := "1\n00:00:00,100 --> 00:00:01,900\none two\n\n"
+			wantVTT := "WEBVTT\n\n00:00:00.100 --> 00:00:01.900\none two\n\n"
+			if tc.want == 2 {
+				end := "00:00:0" + strings.TrimSuffix(tc.end, "s")
+				start := "00:00:0" + strings.TrimSuffix(tc.start, "s")
+				wantSRT = strings.ReplaceAll("1\n00:00:00.100 --> "+end+"\none\n\n2\n"+start+" --> 00:00:01.900\ntwo\n\n", ".", ",")
+				wantVTT = "WEBVTT\n\n00:00:00.100 --> " + end + "\none\n\n" + start + " --> 00:00:01.900\ntwo\n\n"
+			}
+			if got, _ := tr.openAI("srt", "", false); string(got) != wantSRT {
+				t.Errorf("srt: got %q, want %q", got, wantSRT)
+			}
+			if got, _ := tr.openAI("vtt", "", false); string(got) != wantVTT {
+				t.Errorf("vtt: got %q, want %q", got, wantVTT)
+			}
+		})
 	}
 }
 
