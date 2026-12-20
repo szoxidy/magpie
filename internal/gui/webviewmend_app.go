@@ -12,6 +12,8 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
+var webviewMendRemakeMu sync.Mutex
+
 // mendWebView has w's WebView2 failures handled (webviewmend.go) once its
 // first page has come, by then its controller is made, and on Linux its
 // WebKitGTK web process ending, once its first page has loaded. Off each
@@ -65,6 +67,14 @@ func (h *host) mend(w *application.WebviewWindow, m webViewMend) {
 	case mendRedraw:
 		redrawShown(w)
 	case mendReload:
+		if h.main != w && h.panel != w {
+			log.Printf("webview (%s window): reload skipped after the window was replaced", w.Name())
+			return
+		}
+		if !windowOpen(w) {
+			log.Printf("webview (%s window): reload skipped while window is hidden", w.Name())
+			return
+		}
 		if err := reloadWebView(w); err != nil {
 			log.Printf("webview (%s window): reload: %v", w.Name(), err)
 		}
@@ -101,36 +111,49 @@ func redrawShown(w *application.WebviewWindow) {
 	})
 }
 
-// remakeWindow lets w go, as lightweight mode does, and makes the main
-// window again at once if it was open; the panel is made again on its
+// remakeWindow lets both windows go, as lightweight mode does, and makes the
+// main window again at once if it was open. The panel is made again on its
 // next open. Not on the main thread (winMu).
 func (h *host) remakeWindow(w *application.WebviewWindow) {
-	var open, main bool
+	if !webviewMendRemakeMu.TryLock() {
+		log.Printf("webview (%s window): making the window again already in progress; left as it is", w.Name())
+		return
+	}
+	defer webviewMendRemakeMu.Unlock()
+
+	var windows []*application.WebviewWindow
+	var reopen bool
 	h.winMu.Lock()
 	application.InvokeSync(func() {
-		switch w {
-		case h.main:
-			main, open = true, windowUp(w)
-			h.main = nil
-			h.gone.Store(w) // its closing hook lets it close
-		case h.panel:
-			h.panel = nil
+		if w != h.main && w != h.panel {
+			return
+		}
+		main, panel := h.main, h.panel
+		reopen = main != nil && windowOpen(main)
+		if main != nil {
+			h.gone.Store(main) // its closing hook lets it close
+			windows = append(windows, main)
+		}
+		if panel != nil {
+			windows = append(windows, panel)
 			if h.tray != nil {
 				h.tray.AttachWindow(nil) // the untyped nil: no window
 			}
-		default:
-			w = nil // let go already
 		}
+		h.main = nil
+		h.panel = nil
 	})
 	h.winMu.Unlock()
-	if w == nil {
+	if len(windows) == 0 {
 		return
 	}
-	w.Close()
-	if main && open {
-		// a new webview made while the old browser process is still
-		// going down fails, and Wails ends magpie for it
-		awaitBrowserGone()
+	for _, w := range windows {
+		w.Close()
+	}
+	// A new webview made while the old browser process is still going down
+	// fails, and Wails ends magpie for it.
+	awaitBrowserGone()
+	if reopen {
 		application.InvokeSync(func() {
 			if h.main == nil {
 				h.openMain("")
