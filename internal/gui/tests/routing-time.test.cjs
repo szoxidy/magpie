@@ -48,12 +48,13 @@ const morning = {
 };
 
 const words = {
-  en: { cond: "22:00–08:00 Mon–Fri", story: "rule 1 matches — 22:00–08:00 Mon–Fri —", night: "runs past midnight, into the next day", every: "every day", weekdays: "weekdays", sat: "Sat", monSat: "Mon–Sat", edit: "Edit", add: "Add a rule", save: "Save", hours: "Hours and days", over: "by rule 1, but the rule's hours are over, so turn 3 goes where the group routes it." },
-  zh: { cond: "周一–周五 22:00–08:00", story: "规则 1", night: "跨过午夜，到第二天", every: "每天", weekdays: "工作日", sat: "周六", monSat: "周一–周六", edit: "编辑", add: "添加规则", save: "保存", hours: "时段", over: "依据的是规则 1，但该规则的时段已过，所以第 3 轮" },
+  en: { cond: "22:00–08:00 Mon–Fri", story: "rule 1 matches — 22:00–08:00 Mon–Fri —", night: "runs past midnight, into the next day", allDay: "all day", every: "every day", weekdays: "weekdays", monFri: "Mon–Fri", sat: "Sat", monSat: "Mon–Sat", edit: "Edit", add: "Add a rule", save: "Save", hours: "Hours and days", over: "by rule 1, but the rule's hours are over, so turn 3 goes where the group routes it." },
+  zh: { cond: "周一–周五 22:00–08:00", story: "规则 1", night: "跨过午夜，到第二天", allDay: "全天", every: "每天", weekdays: "工作日", monFri: "周一–周五", sat: "周六", monSat: "周一–周六", edit: "编辑", add: "添加规则", save: "保存", hours: "时段", over: "依据的是规则 1，但该规则的时段已过，所以第 3 轮" },
 };
 
-function serve(lang, posts, routes = [route]) {
+function serve(lang, posts, routes = [route], persist = false) {
   const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  let cur = groups();
   let first = true;
   return async (r) => {
     const url = new URL(r.request().url());
@@ -69,10 +70,14 @@ function serve(lang, posts, routes = [route]) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
-    if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups") return json(cur);
     if (url.pathname.startsWith("/api/groups/")) {
-      posts.push({ path: url.pathname, body: JSON.parse(r.request().postData() || "{}") });
-      return json(groups());
+      const body = JSON.parse(r.request().postData() || "{}");
+      posts.push({ path: url.pathname, body });
+      if (persist && url.pathname === "/api/groups/save" && Array.isArray(body.rules)) {
+        cur = { ...cur, groups: cur.groups.map((g) => g.id === body.id ? { ...g, rules: body.rules } : g) };
+      }
+      return json(cur);
     }
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
     if (url.pathname.startsWith("/api/")) return json({});
@@ -223,6 +228,95 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const said = () => document.body.innerText + "\n" + (document.querySelector(".rt-cap")?.textContent || "");
       await page.waitForFunction((s) => (document.body.innerText + "\n" + (document.querySelector(".rt-cap")?.textContent || "")).includes(s), w.over)
         .catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(said)}`); });
+      assert.deepEqual(errors, []);
+    });
+
+    test(`${engine} ${lang}: picking days without hours reads as all day before and after save`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await (await browser.newContext({ viewport: { width: 1100, height: 1400 }, timezoneId: "Asia/Shanghai" })).newPage();
+      page.setDefaultTimeout(5000);
+      page.setDefaultNavigationTimeout(60000);
+      const errors = [], posts = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.route("**/*", serve(lang, posts, [route], true));
+      await page.goto("http://magpie.test/?view=groups");
+      const group = page.locator(".rt-group").first();
+      await group.waitFor();
+
+      const wheelTo = async (x) => {
+        const d = await x.evaluate((e) => { const v = document.querySelector("#view-groups");
+          return Math.round(e.getBoundingClientRect().top - v.getBoundingClientRect().top - v.clientHeight / 2); });
+        await page.mouse.move(550, 400);
+        await page.mouse.wheel(0, d);
+        await page.waitForTimeout(400);
+      };
+      const clickSave = async () => {
+        const saveBtn = page.locator(".rt-gedit button.primary", { hasText: w.save });
+        await page.mouse.move(550, 600);
+        await page.mouse.wheel(0, 600);
+        await page.waitForTimeout(300);
+        const sb = await saveBtn.boundingBox();
+        await page.mouse.click(sb.x + sb.width / 2, sb.y + sb.height / 2);
+        await page.waitForFunction(() => !document.querySelector(".rt-gedit"));
+      };
+
+      await group.locator("button", { hasText: w.edit }).click();
+      const ed = page.locator(".rt-gedit");
+      const rows = ed.locator(".rt-rule");
+      await rows.first().waitFor();
+      await wheelTo(ed.locator("button", { hasText: w.add }));
+      await ed.locator("button", { hasText: w.add }).click();
+      const row2 = rows.nth(1);
+      await row2.locator(".rt-addc").click();
+      await page.locator(".proto-menu .pm-item", { hasText: w.hours }).click();
+      const tm2 = row2.locator(".rt-cond.tm");
+      await tm2.waitFor();
+
+      // leave hours blank and pick weekdays: the pill shows all day, never 09:00/18:00
+      const dayBtn2 = row2.locator("button.rt-cond", { hasText: w.every });
+      await dayBtn2.click();
+      await page.locator("#list li").filter({ hasText: w.weekdays }).first().click();
+      const allDay2 = tm2.locator(".rt-allday");
+      await allDay2.waitFor();
+      assert.equal(await allDay2.textContent(), w.allDay);
+      assert.equal(await tm2.locator("input").first().isVisible(), false, "placeholder hours stay out of sight while all day");
+
+      // clicking all day opens the hours to type; leaving them empty returns to all day
+      await allDay2.click();
+      assert.equal(await tm2.locator("input").first().isVisible(), true);
+      assert.equal(await tm2.locator("input").first().evaluate((x) => x === document.activeElement), true);
+      await tm2.locator("input").first().blur();
+      assert.equal(await allDay2.isVisible(), true, "leaving empty hours returns to all day");
+
+      await clickSave();
+      assert.deepEqual(posts.at(-1).body.rules[1].time, { from: "00:00", to: "00:00", days: WEEKDAYS, zone: "Asia/Shanghai" });
+
+      // reopening the saved rule still reads as all day, not 00:00–00:00
+      await group.locator("button", { hasText: w.edit }).click();
+      await rows.nth(1).waitFor();
+      const reopened = rows.nth(1).locator(".rt-cond.tm");
+      assert.equal(await reopened.locator(".rt-allday").isVisible(), true);
+      assert.equal(await reopened.locator(".rt-allday").textContent(), w.allDay);
+      assert.equal(await reopened.locator("input").first().isVisible(), false);
+
+      // clearing days back to every day clears hidden 00:00–00:00 and reopens the empty inputs
+      const daysBtn = rows.nth(1).locator("button.rt-cond", { hasText: w.monFri });
+      await daysBtn.click();
+      await page.locator("#list li").filter({ hasText: w.every }).first().click();
+      assert.equal(await reopened.locator(".rt-allday").isVisible(), false);
+      assert.deepEqual(await reopened.locator("input").evaluateAll((xs) => xs.map((x) => x.value)), ["", ""]);
+
+      // pick weekdays again, click all day to set 09:00–18:00, and save
+      await rows.nth(1).locator("button.rt-cond", { hasText: w.every }).click();
+      await page.locator("#list li").filter({ hasText: w.weekdays }).first().click();
+      await reopened.locator(".rt-allday").click();
+      await reopened.locator("input").nth(0).fill("09:00");
+      await reopened.locator("input").nth(1).fill("18:00");
+      await reopened.locator("input").nth(1).blur();
+      assert.equal(await reopened.locator(".rt-allday").isVisible(), false);
+      await clickSave();
+      assert.deepEqual(posts.at(-1).body.rules[1].time, { from: "09:00", to: "18:00", days: WEEKDAYS, zone: "Asia/Shanghai" });
       assert.deepEqual(errors, []);
     });
   }

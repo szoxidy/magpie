@@ -1520,6 +1520,10 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
 }
 /* a rule's hours: two times in the pill, typed; one that isn't a time is marked */
 .rt-cond.tm { cursor: text; }
+.rt-cond.tm.allday { cursor: pointer; }
+.rt-cond.tm > [hidden] { display: none; }
+.rt-allday { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.rt-allday:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .rt-cond.tm input.clock, .editor .rt-cond.tm input.clock[type="text"] { width: 5.5ch; text-align: center; }
 .rt-cond.tm.bad { border-style: solid; border-color: var(--amber, var(--muted)); }
 /* a pause's token limit: a count in the pill, typed; one that isn't is marked */
