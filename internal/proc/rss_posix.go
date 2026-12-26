@@ -8,6 +8,18 @@ import (
 	"runtime"
 )
 
+func osParents() ([]Kin, error) {
+	rows, err := osResidents(0)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]Kin, 0, len(rows))
+	for _, r := range rows {
+		all = append(all, Kin{PID: r.pid, PPID: r.ppid})
+	}
+	return all, nil
+}
+
 // osResidents lists every process this user can see with its parent and
 // resident memory: Linux's /proc/<pid>/stat, one `ps -A` (through Ask)
 // elsewhere.

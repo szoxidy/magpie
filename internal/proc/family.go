@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A Kin is a running process with its parent's id, as a listing of every
@@ -109,4 +110,28 @@ func under(ps []Kin, pid int) []int {
 		}
 	}
 	return out
+}
+
+// A slow read for one helper mustn't hide git's clone path or keep
+// either process from being stopped (#11581).
+func childCommands(pids []int, read func(int) string, timeout <-chan time.Time) []Kin {
+	type line struct {
+		i    int
+		args string
+	}
+	lines := make(chan line, len(pids))
+	kids := make([]Kin, len(pids))
+	for i, pid := range pids {
+		kids[i].PID = pid
+		go func() { lines <- line{i, read(pid)} }()
+	}
+	for range pids {
+		select {
+		case l := <-lines:
+			kids[l.i].Args = l.args
+		case <-timeout:
+			return kids
+		}
+	}
+	return kids
 }

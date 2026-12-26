@@ -808,11 +808,12 @@ func TestStoppedInstallTakesItsGitWithIt(t *testing.T) {
 }
 
 // clones are the repositories in Bun's cache, whole or not: Bun has git
-// clone into a .tmp folder, and names it <id>.git once it is whole.
+// clone into .<id>.tmp and names it <id>.git once it is whole. On
+// Windows the cache has a .tmp directory of its own.
 func clones() (names []string) {
 	es, _ := os.ReadDir(installCacheDir())
 	for _, e := range es {
-		if x := filepath.Ext(e.Name()); x == ".git" || x == ".tmp" {
+		if tmp, _ := filepath.Match(".*.tmp", e.Name()); tmp || filepath.Ext(e.Name()) == ".git" {
 			names = append(names, e.Name())
 		}
 	}

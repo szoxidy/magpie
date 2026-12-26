@@ -42,30 +42,23 @@ func EndWithChildren(cmd *exec.Cmd, ended func(args []string)) {
 // startedUnder are the processes started under pid, at any depth, nearest
 // first, each with its command line. It asks the kernel, about these alone:
 // ps -A, which reads every process's, hung for a minute on a Mac at a load
-// of 500, and what was to be ended lived on (#11418). None when even that
-// takes startedLongest.
+// of 500, and what was to be ended lived on (#11418). The listing and
+// the command lines share startedLongest.
 func startedUnder(pid int) []Kin {
-	done := make(chan []Kin, 1)
+	timeout := time.After(startedLongest)
+	done := make(chan []int, 1)
 	go func() {
-		rows, err := osResidents(pid)
+		all, err := osParents()
 		if err != nil {
 			done <- nil
 			return
 		}
-		all := make([]Kin, 0, len(rows))
-		for _, r := range rows {
-			all = append(all, Kin{PID: r.pid, PPID: r.ppid})
-		}
-		var kids []Kin
-		for _, k := range under(all, pid) {
-			kids = append(kids, Kin{PID: k, Args: commandLine(k)})
-		}
-		done <- kids
+		done <- under(all, pid)
 	}()
 	select {
-	case kids := <-done:
-		return kids
-	case <-time.After(startedLongest):
+	case pids := <-done:
+		return childCommands(pids, commandLine, timeout)
+	case <-timeout:
 		return nil
 	}
 }

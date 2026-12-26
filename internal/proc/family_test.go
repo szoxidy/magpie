@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -39,6 +40,29 @@ func TestPicks(t *testing.T) {
 	if got := under(ps, 10); !slices.Equal(got, []int{11, 12, 13}) {
 		t.Errorf("under: %v", got)
 	}
+}
+
+func TestChildCommandsKeepGitsClonePath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const git = "git clone -- http://127.0.0.1/o/r.git .ba1308d137838411-00000000.tmp"
+		stuck := make(chan struct{})
+		defer close(stuck)
+		read := func(pid int) string {
+			switch pid {
+			case 11:
+				return git
+			case 12:
+				<-stuck
+				return "sleep 0.1"
+			}
+			return "git credential fill"
+		}
+		got := childCommands([]int{11, 12, 13}, read, time.After(10*time.Second))
+		want := []Kin{{PID: 11, Args: git}, {PID: 12}, {PID: 13, Args: "git credential fill"}}
+		if !slices.Equal(got, want) {
+			t.Fatalf("children: %+v, want %+v", got, want)
+		}
+	})
 }
 
 // A helper for TestEndTreesEndsWhatItStarted: the parent starts a child,
