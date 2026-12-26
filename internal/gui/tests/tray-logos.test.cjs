@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { pageScreenshots } = require("./page-screenshots.cjs");
 const { openPart } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -79,14 +80,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(engine + ": the menu bar's logos on or off", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-    const pages = [];
-    t.after(async () => {
-      if (process.env.ARTIFACT_DIR) {
-        await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
-        for (const [i, p] of pages.entries()) await p.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-tray-logos-${i}.png`) });
-      }
-      await browser.close();
-    });
+    const shots = pageScreenshots(t, browser, `${engine}-tray-logos`);
 
     for (const [lang, name, off, on] of [
       ["en", "Menu bar logos", "Off", "On"],
@@ -95,7 +89,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await t.test(lang, async () => {
         const errors = [], posts = [];
         const { context, page } = await open(browser, lang, posts, "MacIntel");
-        pages.push(page);
+        shots.add(page);
         page.on("pageerror", (e) => errors.push(e.message));
         const row = page.locator("#trayLogosRow");
         await row.waitFor();
@@ -154,6 +148,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(300);
         assert.equal(await view(page), back, "On moved the page");
         assert.deepEqual(errors, []);
+        await shots.save(page);
         await context.close();
 
         // no card in the menu bar, or not a Mac: no row

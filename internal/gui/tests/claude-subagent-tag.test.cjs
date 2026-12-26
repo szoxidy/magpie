@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { pageScreenshots } = require("./page-screenshots.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const now = Date.now();
@@ -113,17 +114,11 @@ for (const engine of engines) {
       test(`${engine} ${lang} ${width}px: a Claude Code subagent's turn is tagged as Codex's subagents are`, async (t) => {
         const w = W[lang];
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-        const errors = [], pages = [];
-        t.after(async () => {
-          if (process.env.ARTIFACT_DIR) {
-            await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
-            for (const [i, p] of pages.entries()) await p.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-${lang}-${width}-subagent-tag-${i}.png`) });
-          }
-          await browser.close();
-        });
+        const errors = [];
+        const shots = pageScreenshots(t, browser, `${engine}-${lang}-${width}-subagent-tag`);
         const open = async (url, viewport, bySession = false) => {
           const page = await browser.newPage({ viewport, reducedMotion: "reduce" });
-          pages.push(page);
+          shots.add(page);
           page.setDefaultTimeout(5000);
           page.setDefaultNavigationTimeout(60000);
           page.on("pageerror", (e) => errors.push(e.message));
@@ -180,6 +175,7 @@ for (const engine of engines) {
         const stories = [[0, w.moved, true], [2, w.group, true], [3, w.terminal, true], [7, w.desktop, true], [1, null, false], [6, w.moved, false]];
         for (const [n, [i, said, tagged]] of stories.entries()) {
           if (n) {
+            await shots.save(page);
             await page.close();
             page = await open("http://magpie.test/?view=routing", { width, height: 760 });
             await page.locator(".rt-req").nth(routes.length - 1).waitFor();
@@ -194,6 +190,7 @@ for (const engine of engines) {
 
         // the Purpose filter: Claude Code names no purpose, so the tagged
         // turns stay under Unmarked, Codex's subagent not
+        await shots.save(page);
         await page.close();
         page = await open("http://magpie.test/?view=routing", { width, height: 760 });
         await page.locator(".rt-req").nth(routes.length - 1).waitFor();
@@ -211,6 +208,7 @@ for (const engine of engines) {
 
         // the replay: the oldest, a Desktop subagent's turn on its effort,
         // goes first with its tag
+        await shots.save(page);
         await page.close();
         page = await open("http://magpie.test/?view=routing", { width, height: 760 });
         await page.locator(".rt-req").nth(routes.length - 1).waitFor();
@@ -228,6 +226,7 @@ for (const engine of engines) {
         await page.waitForFunction(() => document.querySelector(".rt-replay").hidden);
 
         // by session: the same rows under their sessions
+        await shots.save(page);
         await page.close();
         page = await open("http://magpie.test/?view=routing", { width, height: 760 }, true);
         await page.locator(".rt-session").nth(2).waitFor();

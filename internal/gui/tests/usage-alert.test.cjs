@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { pageScreenshots } = require("./page-screenshots.cjs");
 const { watchSettingsReads, settingsDrawn, reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -100,14 +101,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(engine + ": usage and balance alerts are set on the Settings page", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-    const pages = [];
-    t.after(async () => {
-      if (process.env.ARTIFACT_DIR) {
-        await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
-        for (const [i, p] of pages.entries()) await p.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-usage-alert-${i}.png`) });
-      }
-      await browser.close();
-    });
+    const shots = pageScreenshots(t, browser, `${engine}-usage-alert`);
 
     for (const lang of ["en", "zh"]) {
       const w = words[lang];
@@ -115,7 +109,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [], posts = [];
         const context = await browser.newContext({ viewport: { width: 900, height: 480 }, reducedMotion: "reduce" });
         const page = await context.newPage();
-        pages.push(page);
+        shots.add(page);
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
@@ -213,6 +207,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await page.locator(sel).evaluate((e) => getComputedStyle(e).borderLeftWidth), "0px", sel);
         }
         assert.deepEqual(errors, []);
+        await shots.save(page);
         await context.close();
       });
 
@@ -220,7 +215,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [], posts = [];
         const context = await browser.newContext({ viewport: { width: 900, height: 480 }, reducedMotion: "reduce" });
         const page = await context.newPage();
-        pages.push(page);
+        shots.add(page);
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
@@ -242,6 +237,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await sub.evaluate((e) => getComputedStyle(e).borderLeftWidth), "0px");
         }
         assert.deepEqual(errors, []);
+        await shots.save(page);
         await context.close();
       });
     }

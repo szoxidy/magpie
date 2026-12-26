@@ -11,6 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { pageScreenshots } = require("./page-screenshots.cjs");
 const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -73,21 +74,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(engine + ": Omarchy's look and Bar icon, only on Omarchy", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-    const pages = [];
-    t.after(async () => {
-      if (process.env.ARTIFACT_DIR) {
-        await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
-        for (const [i, p] of pages.entries()) await p.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-omarchy-${i}.png`) });
-      }
-      await browser.close();
-    });
+    const shots = pageScreenshots(t, browser, `${engine}-omarchy`);
 
     for (const [lang, barName, on, off] of [["en", "Bar icon", "On", "Off"], ["zh", "状态栏图标", "开启", "关闭"]]) {
       await t.test(lang + ": elsewhere nothing changes", async () => {
         const errors = [], asked = [], posted = [];
         const context = await browser.newContext({ viewport: { width: 900, height: 420 }, reducedMotion: "reduce" });
         const page = await context.newPage();
-        pages.push(page);
+        shots.add(page);
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
@@ -103,6 +97,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(3000); // past omarchy.js's poll
         assert.deepEqual(asked, [], "nothing is asked of /api/omarchy");
         assert.deepEqual(errors, []);
+        await shots.save(page);
         await context.close();
       });
 
@@ -110,7 +105,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [], asked = [], posted = [];
         const context = await browser.newContext({ viewport: { width: 900, height: 420 }, reducedMotion: "reduce" });
         const page = await context.newPage();
-        pages.push(page);
+        shots.add(page);
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
@@ -145,6 +140,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(300);
         assert.equal(await view(page), before, "a pick moves nothing");
         assert.deepEqual(errors, []);
+        await shots.save(page);
         await context.close();
       });
 

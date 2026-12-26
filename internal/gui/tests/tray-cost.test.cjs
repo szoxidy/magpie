@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { pageScreenshots } = require("./page-screenshots.cjs");
 const { openPart, reach } = require("./reader.cjs"); // reach: wheeled to as a reader would, rows taller since their lines wrap whole (arculongus on Discord); a Playwright scroll is undone
 
 const assets = path.resolve(__dirname, "../assets");
@@ -79,14 +80,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(engine + ": the menu bar's cost on or off", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-    const pages = [];
-    t.after(async () => {
-      if (process.env.ARTIFACT_DIR) {
-        await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
-        for (const [i, p] of pages.entries()) await p.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-tray-cost-${i}.png`) });
-      }
-      await browser.close();
-    });
+    const shots = pageScreenshots(t, browser, `${engine}-tray-cost`);
 
     for (const [lang, name, sub] of [
       ["en", "Menu bar cost", "What magpie's requests cost, beside their tokens in the menu bar and its tooltip; off, the tokens alone"],
@@ -99,7 +93,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await t.test(lang + " at " + width, async () => {
           const errors = [], posts = [];
           const { context, page } = await open(browser, lang, posts, "MacIntel", width, { trayUsage: "usage:today", trayUsages: ["usage:today"] });
-          pages.push(page);
+          shots.add(page);
           page.on("pageerror", (e) => errors.push(e.message));
           const row = page.locator("#trayCostRow");
           await row.waitFor();
@@ -140,6 +134,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           for (let i = 0; i < 50 && posts.length === sent; i++) await page.waitForTimeout(50);
           assert.equal(posts.at(-1).trayNoCost, false, "On posts the cost back");
           assert.deepEqual(errors, []);
+          await shots.save(page);
           await context.close();
 
           // every OS's tray says the cost, with no card too (its tooltip)
