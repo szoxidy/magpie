@@ -14,6 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { inEditor } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const idOf = (i) => i.toString(16).padStart(10, "0");
@@ -99,9 +100,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     // the wheel over the keys' box until n rows are drawn and it is at its end
     const scrollTo = async (page, n) => {
       const box = page.locator(".editor .accts.keys .keys-scroll");
+      // At 480px the box can open partly above the editor. With the filter
+      // focused, the editor can undo hover's own scroll before the wheel.
+      await inEditor(page, box);
+      await box.hover();
       const atEnd = () => box.evaluate((b) => b.scrollTop + b.clientHeight >= b.scrollHeight - 1);
       for (let i = 0; i < 40 && (await page.locator(ROWS).count() < n || !await atEnd()); i++) {
-        await box.hover({ position: { x: 40, y: 20 } });
         await page.mouse.wheel(0, 3000);
         await frames(page);
       }
