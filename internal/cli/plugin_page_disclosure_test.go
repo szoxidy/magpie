@@ -9,6 +9,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 func TestPluginPageLineDisclosesLocalReaders(t *testing.T) {
@@ -46,10 +47,9 @@ func TestPluginPageLineDisclosesLocalReaders(t *testing.T) {
 	}
 }
 
-// Reinstalling one switched off reaches the install command's real print path
-// without running its hooks or local service
-func TestPluginInstallPrintsPageLocalReaders(t *testing.T) {
-	groupsHome(t)
+func reinstallOffPage(t *testing.T) string {
+	t.Helper()
+	cliHome(t)
 	t.Cleanup(plugin.Settle)
 	dir := t.TempDir()
 	for file, body := range map[string]string{
@@ -70,15 +70,27 @@ func TestPluginInstallPrintsPageLocalReaders(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(appdir.Config(), "plugins.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := stdoutOf(t, func() error { return pluginCmd([]string{"plugin", "install", dir}) })
+	// run turns off the background provider refresh for one-shot commands.
+	out, err := stdoutOf(t, func() error { return run([]string{"plugin", "install", dir}) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	return out
+}
+
+func TestPluginInstallPrintsPageLocalReaders(t *testing.T) {
+	out := reinstallOffPage(t)
 	want := "page  Office (runs hooks and a local service that can read local files, including your agents' sessions)"
 	if !strings.Contains(out, want) || strings.Contains(out, "reads nothing") {
 		t.Fatalf("install hides the plugin's local readers:\n%s", out)
 	}
+}
+
+func TestPluginInstallOffPageStartsNoHost(t *testing.T) {
+	t.Setenv("MAGPIE_BUN", testenv.Bun(t))
+	reinstallOffPage(t)
+	plugin.Refreshed()
 	if plugin.Running() {
-		t.Fatal("listing a plugin switched off started the host")
+		t.Fatal("reinstalling a plugin switched off started the host")
 	}
 }
