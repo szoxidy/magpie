@@ -1,25 +1,21 @@
 package appdir
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 )
 
-// Runtimes is the folder for the runtimes magpie downloads. On an
-// installed Linux or macOS it is Config()/runtimes, so it follows `magpie
-// data move` with the config folder, and emptying ~/.cache (BleachBit does
-// by default, #8376; people do by hand on a Mac, #11615) no longer takes a
-// ~100MB Bun and every plugin's provider with it.
-//
-// A portable magpie keeps them in Cache, beside its other data. So does
-// Windows: a folder whose magpie-bun.exe is running can't be renamed there,
-// and an older magpie still running may hold it.
+// Runtimes keeps the runtimes an installed magpie downloads with its
+// config, so they follow `magpie data move` and survive a cache clear
+// (#8376, #11615, #11620). A portable magpie keeps them in its own cache.
 func Runtimes() string {
-	if (runtimesOS == "linux" || runtimesOS == "darwin") && Portable() == "" {
+	if (runtimesOS == "linux" || runtimesOS == "darwin" || runtimesOS == "windows") && Portable() == "" {
 		return Join(Config(), "runtimes")
 	}
 	return Cache()
@@ -45,10 +41,8 @@ var (
 // Runtime is the folder for the runtime called name, in Runtimes. The
 // first time a magpie asks for it, a folder of that name in Cache, where
 // it was kept before, is moved there: a rename, or across disks a whole
-// copy put in place before the old one is deleted. A folder already there
-// wins and the old one is left. A move that fails is logged and the old
-// folder is used until the next start, which tries again; it isn't tried
-// on every call, since a copy across disks is ~100MB.
+// copy put in place at once. An existing folder wins. If the move fails,
+// magpie logs the error and uses the old folder until the next start.
 func Runtime(name string) string {
 	from, to := filepath.Join(Cache(), name), filepath.Join(Runtimes(), name)
 	if from == to {
@@ -91,8 +85,13 @@ func moveRuntime(from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(from, to); err == nil {
+	const notSameDevice = syscall.Errno(17) // Windows ERROR_NOT_SAME_DEVICE
+	if err := rename(from, to); err == nil {
 		return nil
+	} else if runtime.GOOS == "windows" && !errors.Is(err, notSameDevice) {
+		// An older plugin host can hold the folder open. Leave it
+		// in use until the next start rather than copying ~100MB.
+		return err
 	}
 	// Cache and config on different disks: the whole copy is put in place
 	// first, so a copy cut short leaves the old folder whole
@@ -106,6 +105,11 @@ func moveRuntime(from, to string) error {
 	}
 	if err := os.Rename(tmp, to); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		// A cross-drive rename says nothing about open files. RemoveAll
+		// could delete state.json and leave a running magpie-bun.exe.
+		return nil
 	}
 	if err := os.RemoveAll(from); err != nil {
 		log.Printf("appdir: runtime moved to %s, the old copy left in %s: %v", to, from, err)

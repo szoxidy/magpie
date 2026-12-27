@@ -20,10 +20,9 @@
 // keychain, the folders the OS reads for autostart and link handling, and
 // temporary folders.
 //
-// On an installed Linux or macOS the runtimes magpie downloads (Bun) are
-// kept in Config()/runtimes, not the cache: emptying ~/.cache took the
-// ~100MB Bun with it, and every plugin waited for it again (#8376, #11615,
-// Runtime).
+// On Linux, macOS and Windows an installed magpie keeps Bun in
+// Config()/runtimes so clearing the cache doesn't cost every plugin
+// another ~100MB download (Runtime).
 //
 // A data folder in a folder every app or download shares (/Applications on
 // a Mac; the home folder, Downloads, Desktop and Documents everywhere) is

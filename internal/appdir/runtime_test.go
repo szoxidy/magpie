@@ -7,34 +7,16 @@ import (
 	"testing"
 )
 
-// Linux and macOS keep the runtimes out of the cache (#8376, #11615).
 func TestRuntimeMigration(t *testing.T) {
-	for _, goos := range []string{"linux", "darwin"} {
+	for _, goos := range []string{"linux", "darwin", "windows"} {
 		t.Run(goos, func(t *testing.T) { checkRuntimeMigration(t, goos) })
-	}
-}
-
-// Windows keeps them in the cache: a folder whose .exe runs can't be moved.
-func TestRuntimesStayInWindowsCache(t *testing.T) {
-	t.Cleanup(UseRuntimesOS("windows"))
-	home := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
-	UseExecutable("")
-	t.Cleanup(func() { UseExecutable("") })
-	p := touch(t, filepath.Join(Cache(), "bun", "runtime"))
-	if got := Runtime("bun"); got != filepath.Dir(p) {
-		t.Fatalf("folder = %s, want %s", got, filepath.Dir(p))
-	}
-	if _, err := os.Stat(p); err != nil {
-		t.Fatal(err)
 	}
 }
 
 func checkRuntimeMigration(t *testing.T, goos string) {
 	t.Helper()
 	t.Cleanup(UseRuntimesOS(goos))
-	home := t.TempDir()
+	home := root(t)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	UseExecutable("")
@@ -107,8 +89,8 @@ func checkRuntimeMigration(t *testing.T, goos string) {
 		}
 	})
 	t.Run("portable", func(t *testing.T) {
-		if runtime.GOOS != "linux" || goos != "linux" {
-			t.Skip("where a portable magpie keeps its data is judged by each system (Resolve): this one checks Linux's")
+		if goos != runtime.GOOS {
+			t.Skip("Resolve checks the portable folder on the host system")
 		}
 		exe := filepath.Join(home, "portable", "magpie")
 		touch(t, exe)

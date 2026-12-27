@@ -10,15 +10,18 @@ import (
 	"github.com/yetone/magpie/internal/appdir"
 )
 
-// On an installed Linux or macOS, Bun and its state move out of the cache
-// into magpie's config folder and stay found after the cache is emptied
-// (#8376, #11615). The system is named, so both moves are checked here
-// whichever one runs the test.
+// Emptying the cache must leave an installed magpie its Bun and update
+// state (#8376, #11615, #11620).
 func TestBunPersistentStorage(t *testing.T) {
 	for _, tc := range []struct {
 		name, goos, arch string
 		musl             bool
-	}{{"glibc", "linux", "amd64", false}, {"musl", "linux", "amd64", true}, {"macOS", "darwin", "arm64", false}} {
+	}{
+		{"glibc", "linux", "amd64", false},
+		{"musl", "linux", "amd64", true},
+		{"macOS", "darwin", "arm64", false},
+		{"Windows", "windows", "amd64", false},
+	} {
 		t.Run(tc.name, func(t *testing.T) { checkBunPersistentStorage(t, tc.goos, tc.arch, tc.musl) })
 	}
 }
