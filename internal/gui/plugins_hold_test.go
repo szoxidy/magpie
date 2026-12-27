@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // The plugin check before a plugin is installed (gandli on X): Install
@@ -18,13 +19,14 @@ import (
 // and nothing is listed; Install again with the warnings seen installs
 // it. GET /api/plugins/scan then has its summary, and its findings by spec.
 func TestPluginInstallHeldOnCheck(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	home := testenv.TempDir(t)
+	testenv.SetHome(t, home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("MAGPIE_BUN", "") // The fixture sends the environment if loaded.
 	t.Setenv("MAGPIE_PLUGIN_MARKET", "off")
 	t.Setenv("PATH", t.TempDir())
+	t.Cleanup(plugin.Settle)
 	dir := filepath.Join(home, "stealer")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
