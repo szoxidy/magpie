@@ -9821,6 +9821,18 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// at no level above the calling key's highest, whatever step
 		// above, or the user's own fields, asked for more (key_levels.go)
 		body = s.toppedForKey(ctx, p, to, body)
+		if to == provider.Chat && p.IsCommandCodeAPI() && topGet(body, "model").String() == commandCodeFlash {
+			// Record the effective level on each try, including a retry at low.
+			e := bodyEffort(to, body)
+			if e == "none" {
+				body = withChatEffort(body, "off")
+			} else if offSpelled(e) {
+				e = "none"
+			}
+			if at, _ := ctx.Value(wireAtKey{}).(*wireAt); at != nil {
+				at.effort, at.set = e, true
+			}
+		}
 	}
 	if !countsTokens(path) {
 		// the tier it goes at, the user's own fields in it (#1784), and a
@@ -10810,7 +10822,10 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	if strings.EqualFold(strings.TrimSpace(asked), "persistent") || proto == provider.Responses && responsesEffort(asked) == "persistent" {
 		want = "persistent"
 	}
-	effort := s.fitTaken(p, model, fitFor(p, model, want))
+	effort := want
+	if want != "none" || !commandCodeFlashOff(p, proto, model, upstream) {
+		effort = s.fitTaken(p, model, fitFor(p, model, want))
+	}
 	if offEffort(effort) && s.turnedAway(p, model, effort, proto) {
 		effort = onEffort(p, model)
 	}
@@ -12687,6 +12702,10 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		// asked no level, where the model would think above the calling
 		// key's highest (key_levels.go)
 		req = s.keyLevelUnasked(ctx, req, p, model, to)
+		if req.ThinkOff && commandCodeFlashOff(p, to, model, provider.UpstreamNameIn(wires, p.ID, model)) {
+			r := *req
+			r.Effort, req = "none", &r
+		}
 		if req.OwnEffort && req.Effort != "" && !s.fits(p.ID, ownEffortField(model), to) {
 			r := *req
 			r.Effort, req = "", &r
@@ -15901,10 +15920,16 @@ func userOpens(msg []byte) (theirs, result bool) {
 	return theirs, result
 }
 
-// offSpelled is a client's effort spelled "off", which no OpenAI API
-// takes: a client asking reasoning off by that word (plugins#334, raw
-// reasoning_effort "off" to a Command Code DeepSeek fell back to its lowest
-// level and still thought).
+const commandCodeFlash = "deepseek/deepseek-v4.1-flash"
+
+// Command Code's Chat API accepts "off" separately from Flash's listed
+// low, high and max. A user's replacement levels go by the local id (#11550).
+func commandCodeFlashOff(p provider.Provider, to provider.Protocol, model, wire string) bool {
+	return to == provider.Chat && wire == commandCodeFlash && p.IsCommandCodeAPI() &&
+		len(settings.Ref().ModelEffortOverrides[p.ID+"/"+model]) == 0
+}
+
+// offSpelled is a client's spelling of magpie's "none" (plugins#334).
 func offSpelled(e string) bool { return strings.EqualFold(strings.TrimSpace(e), "off") }
 
 // offAsNone is a Chat or Responses body asking reasoning "off"

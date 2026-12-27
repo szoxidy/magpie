@@ -231,6 +231,64 @@ func TestSwitchModelSentNoMoreThanHigh(t *testing.T) {
 	}
 }
 
+func TestCommandCodeChatThinkingOff(t *testing.T) {
+	const model = "deepseek/deepseek-v4.1-flash"
+	const chat = "/v1/chat/completions"
+	const off = `{"model":"commandcode/` + model + `","messages":[{"role":"user","content":"只回复 OK"}],"reasoning_effort":"off","max_tokens":512}`
+	fresh(t)
+	f := &fake{t: t, reply: chatHi}
+	up := httptest.NewServer(f)
+	t.Cleanup(up.Close)
+	p := provider.Provider{ID: "commandcode", Name: "Command Code", Preset: "commandcode", Key: "k", Chat: up.URL + "/v1", Models: []string{model}}
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive(p.ID, p.Chat, []catalog.Model{{ID: model, Efforts: []string{"low", "high", "max"}}}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	check := func(path, body, want string) {
+		t.Helper()
+		if code, reply := postTo(t, s, path, body); code != 200 {
+			t.Fatalf("%s: %d %s", body, code, reply)
+		}
+		if f.path != chat || topGet(f.got, "model").String() != model || topGet(f.got, "reasoning_effort").String() != want {
+			t.Errorf("%s: sent %s to %s, want %s at %s on Chat", body, f.got, f.path, model, want)
+		}
+	}
+	check(chat, off, "off")
+	check(chat, strings.Replace(off, `"off"`, `"low"`, 1), "low")
+	if _, _, err := provider.SetModelID("commandcode/"+model, "flash"); err != nil {
+		t.Fatal(err)
+	}
+	check("/v1/responses", `{"model":"commandcode/flash","input":"hi","reasoning":{"effort":"none"},"stream":true}`, "off")
+	alias := strings.Replace(off, model, "flash", 1)
+	if err := provider.SetModelSpec("commandcode/flash", provider.SpecChange{ReasoningOverride: new("high")}); err != nil {
+		t.Fatal(err)
+	}
+	check(chat, alias, "high")
+	if err := provider.SetModelSpec("commandcode/flash", provider.SpecChange{ReasoningOverride: new("auto")}); err != nil {
+		t.Fatal(err)
+	}
+	f.refuse = func(b []byte) (int, string) {
+		if topGet(b, "reasoning_effort").String() == "off" {
+			return 400, `{"error":{"message":"Invalid option: expected one of low|medium|high"}}`
+		}
+		return 0, ""
+	}
+	check(chat, alias, "low")
+	if f.calls != 6 {
+		t.Errorf("got %d requests, want 5 and one retry", f.calls)
+	}
+	var got []string
+	for _, rec := range usage.Load(time.Time{}) {
+		got = append(got, rec.Effort)
+	}
+	if strings.Join(got, ",") != "none,low,none,high,low" {
+		t.Errorf("usage efforts %q", got)
+	}
+}
+
 func TestToggleOffOnlyReachesVerifiedProvider(t *testing.T) {
 	noRests()
 	t.Cleanup(noRests)
