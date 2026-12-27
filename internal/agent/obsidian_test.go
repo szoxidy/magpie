@@ -198,6 +198,14 @@ func TestObsidianCopilot(t *testing.T) {
 	if f.Get() != magpieID {
 		t.Fatalf("get after set: %q", f.Get())
 	}
+	connected := readFile(path)
+	changes := previewOf(t, a)
+	if readFile(path) != connected {
+		t.Fatal("the preview wrote the vault's own Copilot settings")
+	}
+	if len(changes) == 0 || changes[0].Path != "~/Documents/Notes/.obsidian/plugins/copilot/data.json" {
+		t.Fatalf("the preview missed Copilot's settings: %+v", changes)
+	}
 	if _, err := os.Stat(obsCopilotData(filepath.Join(home, "Plain"))); !os.IsNotExist(err) {
 		t.Errorf("a vault without Copilot got its settings: %v", err)
 	}

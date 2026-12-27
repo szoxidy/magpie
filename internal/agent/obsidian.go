@@ -100,7 +100,7 @@ func obsidian(home, cfg string) *Agent {
 			break
 		}
 	}
-	vaults := obsidianVaults(dirs)
+	vaults := obsidianVaults(home, dirs)
 	var paths []string
 	for _, v := range vaults {
 		paths = append(paths, obsCopilotData(v))
@@ -207,7 +207,7 @@ func obsidianDirsOn(goos, home, cfg, appData string) []string {
 
 // obsidianVaults are the vault folders obsidian.json in dirs lists that
 // are still there, each once, in the order of their ids.
-func obsidianVaults(dirs []string) []string {
+func obsidianVaults(home string, dirs []string) []string {
 	var out []string
 	for _, d := range dirs {
 		b, err := edit.Read(filepath.Join(d, "obsidian.json"))
@@ -228,7 +228,7 @@ func obsidianVaults(dirs []string) []string {
 		}
 		sort.Strings(ids)
 		for _, id := range ids {
-			p := doc.Vaults[id].Path
+			p := previewPath(home, doc.Vaults[id].Path)
 			if p == "" || !isDir(p) || slices.Contains(out, filepath.Clean(p)) {
 				continue
 			}

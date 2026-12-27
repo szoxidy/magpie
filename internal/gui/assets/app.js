@@ -2578,9 +2578,12 @@ function connectPanel(a, { fields, fieldBtn }) {
   const fill = (changes) => {
     if (!changes?.length) return;
     files.replaceChildren(t("Changed "));
-    changes.forEach((c, i) => {
+    let previous;
+    changes.forEach(({ path }, i) => {
       if (i) files.append(" · ");
-      files.append(el("span", "ag-path", i ? c.path.split("/").pop() : c.path));
+      const dir = path.slice(0, path.lastIndexOf("/") + 1);
+      files.append(el("span", "ag-path", dir === previous ? path.slice(dir.length) : path));
+      previous = dir;
     });
     view.hidden = false;
     diff.replaceChildren(changesList(changes));

@@ -229,6 +229,16 @@ func TestPiRoamConnect(t *testing.T) {
 		}
 	}
 
+	changes := previewOf(t, piRoamNow(t))
+	const root = "~/.config/pi/server/"
+	if len(changes) != 3 || changes[0].Path != root+"default/models.json" || len(changes[0].Lines) == 0 ||
+		changes[1].Path != root+"default/models.json.before-magpie" || !changes[1].Removed ||
+		changes[2].Path != root+"work/models.json" || !changes[2].Removed {
+		t.Errorf("disconnect preview for both Pis: %+v", changes)
+	}
+	if !piRoamHas(home, "default") || !piRoamHas(home, "work") {
+		t.Fatal("the preview disconnected a Pi")
+	}
 	piRoamDisconnect(t)
 	if got := readFile(piRoamFile(home, "default")); got != piRoamUser {
 		t.Errorf("the user's file isn't as it was:\n%s", got)

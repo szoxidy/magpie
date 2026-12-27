@@ -402,7 +402,7 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 	id := d.ID
 	home := at.home
 	distro := at.sys != nil
-	ppath := func(s string) string { return pluggedPath(home, s) }
+	ppath := func(s string) string { return previewPath(home, pluggedPath(home, s)) }
 	if distro {
 		ppath = func(s string) string { return at.open(pluggedPathEnv(home, s, func(string) string { return "" })) }
 	}

@@ -28,7 +28,7 @@ import (
 // sentence about it. What Disconnect does depends on the stash, the record
 // and each agent's own unwiring, so rather than a second account of it that
 // could say otherwise, magpie runs Disconnect itself on a copy: the agent's
-// config folder and magpie's own files under a temporary home, in a process
+// config folders and magpie's own files under a temporary home, in a process
 // of its own (DryRunArg), and compares the copy with the files as they are.
 
 // DryRunArg is the command line's first word for the process that
@@ -36,6 +36,7 @@ import (
 const DryRunArg = "agent-disconnect-dry-run"
 
 const (
+	dryHomeVar       = "MAGPIE_DRY_HOME"
 	dryProvidersVar  = "MAGPIE_DRY_PROVIDERS"
 	dryProvidersFile = ".magpie-dry-providers"
 )
@@ -127,6 +128,27 @@ type LineDiff struct {
 	Was  string `json:"was,omitempty"`
 }
 
+// A vault or a plugin can name a file by its absolute path, unchanged
+// when the dry run moves HOME. Keep those paths on the copy too.
+func previewPath(home, path string) string {
+	if !disconnectDryRun.Load() {
+		return path
+	}
+	if r, err := filepath.Rel(home, path); err == nil && filepath.IsLocal(r) {
+		return path
+	}
+	r, err := filepath.Rel(appdir.Getenv(dryHomeVar), path)
+	if err != nil || !filepath.IsLocal(r) {
+		return ""
+	}
+	return filepath.Join(home, r)
+}
+
+type previewFolder struct {
+	rel, first string
+	before     map[string][]byte
+}
+
 // DisconnectPreview is what Disconnect would change in the agent's files,
 // found by running it on a copy. An error is a preview not to be had (the
 // agent's files outside home, a WSL agent): the dialog then says it in
@@ -159,11 +181,9 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 		r, err := filepath.Rel(home, p)
 		return r, err == nil && r != "." && !strings.HasPrefix(r, "..")
 	}
-	dir := filepath.Dir(a.Path)
-	dirRel, ok := rel(dir)
 	cfg := appdir.Config()
-	cfgRel, ok2 := rel(cfg)
-	if !ok || !ok2 {
+	cfgRel, ok := rel(cfg)
+	if !ok {
 		return nil, errors.New("the agent's files are outside home")
 	}
 	sweepPreviews()
@@ -173,10 +193,25 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 	}
 	defer removePreview(tmp)
 	tmp, _ = filepath.EvalSymlinks(tmp)
-	// the agent's folder: its files, copied; its folders aren't its config
-	before := map[string][]byte{}
-	if err := copyTop(dir, filepath.Join(tmp, dirRel), before, false); err != nil {
-		return nil, err
+	// Keep the files beside each config (including its .before-magpie),
+	// but don't show magpie's own stash, also named by some agents.
+	seen := map[string]bool{cfgRel: true}
+	var folders []previewFolder
+	for _, path := range append([]string{a.Path}, a.files...) {
+		dir := filepath.Dir(path)
+		r, ok := rel(dir)
+		if !ok {
+			return nil, errors.New("the agent's files are outside home")
+		}
+		if seen[r] {
+			continue
+		}
+		seen[r] = true
+		before := map[string][]byte{}
+		if err := copyTop(dir, filepath.Join(tmp, r), before, false); err != nil {
+			return nil, err
+		}
+		folders = append(folders, previewFolder{r, filepath.Base(path), before})
 	}
 	// magpie's: its files copied (the stash, the record, the providers),
 	// its folders (plugins) only read, so linked
@@ -207,7 +242,7 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 	if err := os.WriteFile(held, []byte(strings.Join(ids, "\n")), 0o600); err != nil {
 		return nil, err
 	}
-	env := append(previewEnv(home, tmp), dryProvidersVar+"="+held)
+	env := append(previewEnv(home, tmp), dryHomeVar+"="+home, dryProvidersVar+"="+held)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := proc.CommandContext(ctx, exe, DryRunArg, a.ID)
@@ -217,9 +252,16 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("dry run: %v: %s", err, strings.TrimSpace(out.String()))
 	}
-	// what the agent's folder holds now against what it held
 	var changes []FileChange
-	copied := filepath.Join(tmp, dirRel)
+	for _, folder := range folders {
+		changes = append(changes, folder.changes(tmp)...)
+	}
+	return changes, nil
+}
+
+func (f previewFolder) changes(tmp string) []FileChange {
+	copied := filepath.Join(tmp, f.rel)
+	before := f.before
 	after := map[string][]byte{}
 	entries, _ := os.ReadDir(copied)
 	for _, e := range entries {
@@ -229,20 +271,21 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 			}
 		}
 	}
-	shown := func(name string) string { return "~/" + filepath.ToSlash(filepath.Join(dirRel, name)) }
+	shown := func(name string) string { return "~/" + filepath.ToSlash(filepath.Join(f.rel, name)) }
 	// the agent's own file first, then the others by name
-	names := []string{filepath.Base(a.Path)}
+	names := []string{f.first}
 	for n := range before {
 		if n != names[0] {
 			names = append(names, n)
 		}
 	}
 	for n := range after {
-		if _, ok := before[n]; !ok {
+		if _, ok := before[n]; !ok && n != f.first {
 			names = append(names, n)
 		}
 	}
 	sortTail(names)
+	var changes []FileChange
 	for _, n := range names {
 		was, had := before[n]
 		now, has := after[n]
@@ -257,7 +300,7 @@ func DisconnectPreview(a *Agent, exe string) ([]FileChange, error) {
 			}
 		}
 	}
-	return changes, nil
+	return changes
 }
 
 // previewStale is how old a sandbox in the temporary dir must be for the

@@ -110,6 +110,26 @@ func TestDisconnectPreviewOfAPluginAgentsModel(t *testing.T) {
 	}
 }
 
+func TestDisconnectPreviewOfPluginStartupElsewhere(t *testing.T) {
+	home := pluggedHome(t, strings.Replace(pigSrc, "~/.pig/agent/settings.json", "$PIG_HOME/settings.json", 1))
+	t.Setenv("PIG_HOME", filepath.Join(home, "work"))
+	path := filepath.Join(home, "work", "settings.json")
+	writeFile(t, path, pigSettingsMine)
+	writeFile(t, filepath.Join(home, ".pig", "agent", "models.json"), pigModelsMine)
+	a, err := Find("pig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply("model", "magpie/deepseek/pro"); err != nil {
+		t.Fatal(err)
+	}
+	connected := readFile(path)
+	changes := previewOf(t, a)
+	if readFile(path) != connected || !previewSays(changes, "~", "claude-sonnet-4") {
+		t.Fatalf("the preview should restore the startup model only on the copy: %+v", changes)
+	}
+}
+
 // A built-in keyed by its file's path is the same: Droid's stash holds the
 // model the user started on, which its preview puts back.
 func TestDisconnectPreviewOfDroidPutsItsModelBack(t *testing.T) {

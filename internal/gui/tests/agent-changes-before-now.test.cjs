@@ -36,7 +36,7 @@ const changes = [
       { op: "-", text: '      "api": "openai-completions",' },
     ],
   },
-  { path: "~/.pi/agent/magpie.json", removed: true },
+  { path: "~/.pi/work/models.json", removed: true },
 ];
 
 function serve(lang) {
@@ -104,6 +104,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const view = row.locator(".ag-foot .ag-quiet").first();
         await view.waitFor();
         await page.waitForFunction(() => !document.querySelector('.row.agent[data-id="pi"] .ag-foot .ag-quiet').hidden);
+        assert.deepEqual(await row.locator(".ag-files .ag-path").allTextContents(),
+          ["~/.pi/agent/settings.json", "models.json", "~/.pi/work/models.json"], where);
+        assert.ok(await row.locator(".ag-files").evaluate((f) => f.scrollWidth <= f.clientWidth + 1), `${where}: the last path fits`);
         await view.click();
         const box = row.locator(".ag-diff-box");
         await box.locator(".ag-diff-file").last().waitFor();
