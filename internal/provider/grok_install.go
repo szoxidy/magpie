@@ -32,8 +32,8 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/installer"
 	"github.com/yetone/magpie/internal/lazyre"
-	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 )
 
@@ -174,27 +174,24 @@ func grokOpen(ctx context.Context, u string) (*http.Response, error) {
 	return res, nil
 }
 
-// grokDownload writes what u has to path, unpacked when gzipped, once
-// more over HTTP/1.1 when the connection broke off
-// (netproxy.AgainOverHTTP1).
+// The URL names the version, platform and compression. The installer's
+// temporary path names the process and can't identify a previous download.
 func grokDownload(ctx context.Context, u, path string, gzipped bool) error {
-	return netproxy.AgainOverHTTP1(ctx, func(ctx context.Context) error { return grokDownloadOnce(ctx, u, path, gzipped) })
+	part := filepath.Join(filepath.Dir(path), "."+filepath.Base(u)+".part")
+	b := installer.Build{URL: u, Limit: grokMaxBinary, Stall: time.Minute}
+	if !gzipped {
+		return b.Fetch(ctx, part, path)
+	}
+	b.Check = func(in io.Reader) error { return grokUnpack(in, path) }
+	return b.Fetch(ctx, part, "")
 }
 
-func grokDownloadOnce(ctx context.Context, u, path string, gzipped bool) error {
-	res, err := grokOpen(ctx, u)
+func grokUnpack(in io.Reader, path string) error {
+	r, err := gzip.NewReader(in)
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
-	var r io.Reader = res.Body
-	if gzipped {
-		zr, err := gzip.NewReader(res.Body)
-		if err != nil {
-			return err
-		}
-		r = zr
-	}
+	defer r.Close()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err

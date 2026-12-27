@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/stall"
 	"github.com/yetone/magpie/internal/testenv"
 )
@@ -121,6 +122,118 @@ func TestInstallKeepsTheCheckedBuild(t *testing.T) {
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Errorf("the older download is still there: %v", err)
+	}
+}
+
+func buildRelease(url, body string) Release {
+	return Release{Version: "2.1.287", URL: url, Size: int64(len(body)), Checksum: fmt.Sprintf("%x", sha256.Sum256([]byte(body)))}
+}
+
+func TestInstallResumesClaudeCode(t *testing.T) {
+	const body = "#!/bin/sh\necho 2.1.287 '(Claude Code)'\n"
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		if call == 1 {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			fmt.Fprint(w, body[:10])
+			return
+		}
+		if got := r.Header.Get("Range"); got != "bytes=10-" {
+			t.Errorf("request %d asked for %q, want bytes=10-", call, got)
+		}
+		if call == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		http.ServeContent(w, r, "claude", time.Time{}, strings.NewReader(body))
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	r := buildRelease(srv.URL, body)
+	if _, err := installIn(t.Context(), root, r, nil); err == nil {
+		t.Fatal("installed an incomplete build")
+	}
+	var done int64
+	path, err := installIn(t.Context(), root, r, func(n int64) { done = n })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != body || done != r.Size {
+		t.Fatalf("installed %q (%v), progress %d, want the whole build and %d bytes", b, err, done, r.Size)
+	}
+}
+
+func TestInstallChecksClaudeCodePart(t *testing.T) {
+	const body = "a complete build"
+	for _, tc := range []struct {
+		name  string
+		code  int
+		start int
+		want  int32
+	}{
+		{"range ignored", 200, 0, 1},
+		{"wrong offset", 206, 2, 2},
+		{"range refused", 416, 0, 2},
+		{"wrong prefix", 206, 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					if got := r.Header.Get("Range"); got != "bytes=3-" {
+						t.Errorf("Range = %q, want bytes=3-", got)
+					}
+					if tc.code == 206 {
+						w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", tc.start, len(body)-1, len(body)))
+					}
+					w.WriteHeader(tc.code)
+					fmt.Fprint(w, body[tc.start:])
+					return
+				}
+				if got := r.Header.Get("Range"); got != "" {
+					t.Errorf("whole download asked for %q", got)
+				}
+				fmt.Fprint(w, body)
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, exeName(runtime.GOOS)+".part"), []byte("bad"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r := buildRelease(srv.URL, body)
+			if err := download(t.Context(), r, filepath.Join(dir, "checked"), nil); err != nil || calls.Load() != tc.want {
+				t.Fatalf("download: %v, %d requests, want %d", err, calls.Load(), tc.want)
+			}
+		})
+	}
+}
+
+func TestInstallLeavesLockedClaudeCodePartAlone(t *testing.T) {
+	const body = "a complete build"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Range"); got != "" {
+			t.Errorf("asked for %q from another download's part", got)
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	part := filepath.Join(dir, exeName(runtime.GOOS)+".part")
+	if err := os.WriteFile(part, []byte("busy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, held := filelock.Lock(part, 0)
+	if !held {
+		t.Skip("no file locks here")
+	}
+	defer unlock()
+	r := buildRelease(srv.URL, body)
+	if err := download(t.Context(), r, filepath.Join(dir, "checked"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(part); err != nil || st.Size() != 4 {
+		t.Fatalf("another download's part changed: %v, %v", st, err)
 	}
 }
 

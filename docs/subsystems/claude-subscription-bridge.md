@@ -45,8 +45,13 @@ keeps the download as it is and is logged. `KeepCurrent`'s look and a
 download for an account just added can fall in the same minute, and both
 put the same release in place of one that doesn't load the tap: installs
 in one process take turns (`claudecode.installing`), one whose version
-is already in place takes it as it is, and each process writes its own
-`claude.part-<pid>`, which `prune` leaves alone.
+is already in place takes it as it is. An interrupted download stays
+in `claude.part` (`claude.exe.part` on Windows). The next try asks for
+the missing bytes and checks the whole build against the manifest. If
+the server refuses the range or the pieces don't match, it starts over
+([`installer.Build.Fetch`](../../internal/installer/build.go), #11626).
+Another process downloads separately while the part is locked. `prune`
+leaves both the part and each process's checked `claude.part-<pid>` alone.
 
 With "Download Claude Code automatically" off (Alex on Discord: a
 desktop install should download nothing and leave nothing behind), magpie

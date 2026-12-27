@@ -35,11 +35,10 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/installer"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/libc"
-	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/settings"
-	"github.com/yetone/magpie/internal/stall"
 )
 
 // Base is where Anthropic publishes Claude Code's builds, as its installer
@@ -391,8 +390,7 @@ func installIn(ctx context.Context, root string, r Release, progress func(done i
 	if st, err := os.Stat(exe); err == nil && st.Mode().IsRegular() {
 		return exe, nil
 	}
-	// this process's own: `magpie claude-code install` in a terminal may
-	// download beside the serving magpie
+	// A terminal install may check its build beside the serving magpie.
 	tmp := fmt.Sprintf("%s%s%d", exe, partSuffix, os.Getpid())
 	if err := download(ctx, r, tmp, progress); err != nil {
 		os.Remove(tmp)
@@ -449,43 +447,23 @@ func downloading(dir string) bool {
 	return false
 }
 
-// download fetches r to to, once more over HTTP/1.1 when the connection
-// broke off (netproxy.AgainOverHTTP1): a proxy that cuts HTTP/2 streams
-// part way carries HTTP/1.1 whole.
-func download(ctx context.Context, r Release, to string, progress func(int64)) error {
-	return netproxy.AgainOverHTTP1(ctx, func(ctx context.Context) error { return downloadOnce(ctx, r, to, progress) })
-}
-
 // downloadStall is how long a download waits for its next byte. There is
 // no bound on the whole: a slow link still moving finishes the ~200 MB
 // build (#5572). A var for tests.
 var downloadStall = 60 * time.Second
 
-func downloadOnce(ctx context.Context, r Release, to string, progress func(int64)) (err error) {
-	ctx, w := stall.Start(ctx, downloadStall)
-	defer w.Stop()
-	defer func() { err = w.Err(err) }()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL, nil)
-	if err != nil {
+func download(ctx context.Context, r Release, to string, progress func(int64)) error {
+	part := filepath.Join(filepath.Dir(to), exeName(runtime.GOOS)+".part")
+	b := installer.Build{URL: r.URL, Limit: r.Size, Stall: downloadStall, Progress: progress, Check: r.check}
+	if err := b.Fetch(ctx, part, to); err != nil {
 		return err
 	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", r.URL, res.Status)
-	}
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
+	return os.Chmod(to, 0o755)
+}
+
+func (r Release) check(f io.Reader) error {
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, h, progressWriter(progress)), io.LimitReader(w.Reader(res.Body), r.Size+1))
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
+	n, err := io.Copy(h, f)
 	if err != nil {
 		return err
 	}
@@ -496,23 +474,6 @@ func downloadOnce(ctx context.Context, r Release, to string, progress func(int64
 		return errors.New("the download's SHA-256 doesn't match the one in Anthropic's manifest")
 	}
 	return nil
-}
-
-type progressFunc func(int64)
-
-func progressWriter(f func(int64)) io.Writer {
-	var done int64
-	return progressFunc(func(n int64) {
-		done += n
-		if f != nil {
-			f(done)
-		}
-	})
-}
-
-func (f progressFunc) Write(p []byte) (int, error) {
-	f(int64(len(p)))
-	return len(p), nil
 }
 
 // Remove deletes every Claude Code magpie downloaded: its cache folder

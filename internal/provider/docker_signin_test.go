@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,6 +92,55 @@ func TestGrokInstallsWithoutShell(t *testing.T) {
 	shellInstallerRuns = func() bool { return true }
 	if c, _ := cliFor("grok"); c.native == nil || !strings.Contains(c.sh, "x.ai/cli/install.sh") {
 		t.Fatalf("grok's installers %+v", c)
+	}
+}
+
+func TestGrokDownloadResumes(t *testing.T) {
+	const body = "#!/bin/sh\necho 'grok 1.2.3'\n"
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	fmt.Fprint(zw, body)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for suffix, data := range map[string][]byte{".gz": gz.Bytes(), "": []byte(body)} {
+		t.Run("grok"+suffix, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch calls.Add(1) {
+				case 1:
+					w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+					w.Write(data[:10])
+					return
+				case 2:
+					if got := r.Header.Get("Range"); got != "bytes=10-" {
+						t.Errorf("retry asked for %q, want bytes=10-", got)
+					}
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes 10-%d/%d", len(data)-1, len(data)))
+					w.Header().Set("Content-Length", fmt.Sprint(len(data)-10))
+					w.WriteHeader(http.StatusPartialContent)
+					w.Write(data[10:15])
+					return
+				}
+				if got := r.Header.Get("Range"); got != "bytes=15-" {
+					t.Errorf("next install asked for %q, want bytes=15-", got)
+				}
+				http.ServeContent(w, r, "grok"+suffix, time.Time{}, bytes.NewReader(data))
+			}))
+			defer srv.Close()
+			u := srv.URL + "/cli/grok-1.2.3-linux-x86_64" + suffix
+			dir := t.TempDir()
+			if err := grokDownload(t.Context(), u, filepath.Join(dir, "grok.tmp.123"), suffix == ".gz"); err == nil {
+				t.Fatal("accepted an incomplete download")
+			}
+			path := filepath.Join(dir, "grok.tmp.456")
+			if err := grokDownload(t.Context(), u, path, suffix == ".gz"); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != body {
+				t.Fatalf("got %q (%v), want the whole binary", b, err)
+			}
+		})
 	}
 }
 
