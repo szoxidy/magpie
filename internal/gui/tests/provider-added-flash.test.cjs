@@ -123,7 +123,9 @@ const inspectAdded = (page, id) => page.evaluate((id) => {
     still: withCls === withoutCls,
     delay: row.style.getPropertyValue("--pv-added-delay"),
     litCount: view.querySelectorAll(".row.provider.pv-added").length,
-    anims: row.getAnimations({ subtree: true }).map((a) => a.animationName),
+    anims: row.getAnimations({ subtree: true })
+      .filter((a) => !(a.transitionProperty === "opacity" && a.effect.pseudoElement === "::before" && a.effect.target.matches(".pv-handle")))
+      .map((a) => a.animationName || a.transitionProperty || a.constructor.name),
   };
 }, id);
 
@@ -408,11 +410,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.locator("#modal .editor.new").waitFor();
           await page.locator("#modal .editor .bar button.primary").click();
 
-          await page.locator('#providers .row.provider[data-id="provider-1-copy"].pv-added').waitFor();
+          // The new row can land under the pointer left by Save (#11375).
+          const row = page.locator('#providers .row.provider[data-id="provider-1-copy"].pv-added');
+          await row.waitFor();
+          const box = await row.boundingBox();
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
           const info = await inspectAdded(page, "provider-1-copy");
           assert.equal(info.anim, "none", "no flashing animation under reduced motion");
           assert.equal(info.opacity, "1", "calm steady outline visible");
-          assert.deepEqual(info.anims, [], "no running web/CSS animations on the row");
+          assert.deepEqual(info.anims, [], "only the drag grip may fade on hover under reduced motion");
           assert.equal(info.inView, true, "still brought into view");
           assert(info.scrollTop > 0, "scrolled down to reveal off-screen row");
           await page.waitForFunction(() => !document.querySelector('#providers .row.provider[data-id="provider-1-copy"].pv-added'), null, { timeout: 2500 });
