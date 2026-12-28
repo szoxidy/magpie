@@ -52,17 +52,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(engine + ": Advanced › Answer tunnels on this computer", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-    const pages = [];
-    t.after(async () => {
-      if (process.env.ARTIFACT_DIR) {
-        await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
-        for (const [i, p] of pages.entries()) await p.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-lan-tunnels-${i}.png`), fullPage: true });
-      }
-      await browser.close();
-    });
-    const open = async (lang, over = {}, width = 360) => {
-      const page = await (await browser.newContext({ viewport: { width, height: 700 }, reducedMotion: "reduce" })).newPage();
-      pages.push(page);
+    t.after(() => browser.close());
+    let shot = 0;
+    const open = async (sub, lang, over = {}, width = 360) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 700 }, reducedMotion: "reduce" });
+      const page = await ctx.newPage();
+      sub.after(async () => {
+        try {
+          if (process.env.ARTIFACT_DIR && !page.isClosed()) {
+            await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-lan-tunnels-${shot++}.png`), fullPage: true });
+          }
+        } finally {
+          await ctx.close();
+        }
+      });
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
       const errors = [], posts = [];
@@ -75,8 +79,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     };
 
     for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
-      await t.test(lang, async () => {
-        const { page, errors, posts } = await open(lang);
+      await t.test(lang, async (sub) => {
+        const { page, errors, posts } = await open(sub, lang);
         const label = await page.evaluate((s) => t(s), LABEL);
         if (lang !== "en") assert.notEqual(label, LABEL, `no ${lang} translation`);
         const more = page.locator("#netMore");
@@ -96,7 +100,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const saved = page.waitForResponse((r) => r.url().endsWith("/api/settings/tunnels"));
         await on.click();
         await saved;
-        await page.waitForFunction(() => document.querySelector("#netMoreList .tunnels-row .opt.on")?.dataset.seg === "on" && document.querySelector("#netMore").open);
+        await page.waitForFunction(() => prefs.tunnels && document.querySelector("#netMoreList .tunnels-row .opt.on")?.dataset.seg === "on" && document.querySelector("#netMore").open);
         assert.deepEqual(posts, [{ on: true }]);
         // the row fits a narrow window, its label whole
         const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -108,12 +112,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const seg = await row.locator(".seg, .val").first().boundingBox();
         assert(seg.x + seg.width <= box.x + box.width + 0.5, "the control stays inside the row");
         assert.deepEqual(errors, []);
-        await page.context().close();
       });
     }
 
-    await t.test("on: Advanced opens; Off turns it off", async () => {
-      const { page, errors, posts } = await open("en", { tunnels: true });
+    await t.test("on: Advanced opens; Off turns it off", async (sub) => {
+      const { page, errors, posts } = await open(sub, "en", { tunnels: true });
       const row = page.locator("#netMoreList .tunnels-row");
       await row.waitFor();
       assert.equal(await page.locator("#netMore").evaluate((d) => d.open), true);
@@ -123,20 +126,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const saved = page.waitForResponse((r) => r.url().endsWith("/api/settings/tunnels"));
       await off.click();
       await saved;
-      await page.waitForFunction(() => document.querySelector("#netMoreList .tunnels-row .opt.on")?.dataset.seg === "off");
+      await page.waitForFunction(() => prefs.tunnels === false && document.querySelector("#netMoreList .tunnels-row .opt.on")?.dataset.seg === "off");
       assert.deepEqual(posts, [{ on: false }]);
       assert.deepEqual(errors, []);
-      await page.context().close();
     });
 
     for (const [why, over] of [["sharing on", { lan: true, lanURLs: ["http://192.168.1.20:3425"] }], ["MAGPIE_ADDR on the network", { onNetwork: true, addrEnv: "0.0.0.0:3425" }]]) {
-      await t.test("not drawn with " + why, async () => {
-        const { page, errors } = await open("en", over);
+      await t.test("not drawn with " + why, async (sub) => {
+        const { page, errors } = await open(sub, "en", over);
         await page.locator("#lanList .row").first().waitFor();
         await page.locator("#netMoreList .instance-name-row").waitFor({ state: "attached" });
         assert.equal(await page.locator("#netMoreList .tunnels-row").count(), 0);
         assert.deepEqual(errors, []);
-        await page.context().close();
       });
     }
   });
