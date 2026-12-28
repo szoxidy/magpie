@@ -307,6 +307,8 @@ type Request struct {
 	// which of the reply's counts are estimates, and that its vendor counts
 	// no cache. Both are set by who asked (toldTo).
 	startAlone, marked bool
+	// A Responses client asked to distinguish a missing Chat count from zero.
+	markUnknownReasoning bool
 	// branch, for the Claude bridge, is the session of the run whose
 	// reply made the calls this request answers after another request
 	// did: its run branches off it there (subscriptionBridge.branch).
@@ -786,7 +788,8 @@ type Usage struct {
 	cacheUnknown bool
 	// marked: it is told to another magpie, with Estimated and
 	// cacheUnknown said (Request.marked)
-	marked bool
+	marked               bool
+	markUnknownReasoning bool
 	// searches: the web searches the reply says its model ran with its
 	// provider's own tool (searchTally, Claude Code's WebSearch), for the
 	// request log's Web search rows and Anthropic's server_tool_use
@@ -802,6 +805,8 @@ type Usage struct {
 	reasoningContext string
 
 	Reasoning int `json:"reasoning"`
+	// A Chat stream can report a zero on one chunk and the totals on another.
+	reasoningReported bool
 	// Served: the model the vendor's reply says answered, when it named
 	// one — which may not be the one it was asked for
 	Served string `json:"served,omitempty"`
@@ -981,6 +986,7 @@ func (u *Usage) add(v Usage) {
 	}
 	u.cacheCreationReported = u.cacheCreationReported || v.cacheCreationReported
 	u.cacheUnknown = u.cacheUnknown || v.cacheUnknown
+	u.reasoningReported = u.reasoningReported || v.reasoningReported
 	u.searches = max(u.searches, v.searches)
 	if v.Reasoning > 0 {
 		u.Reasoning = v.Reasoning

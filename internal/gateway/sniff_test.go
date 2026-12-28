@@ -33,7 +33,7 @@ func TestSniffChatStreamSplitAcrossWrites(t *testing.T) {
 	s.write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":null}\n\n" + line[:30]))
 	s.write([]byte(line[30:]))
 	got := s.usage()
-	want := Usage{Input: 40, Output: 20, CacheRead: 60, Reasoning: 5}
+	want := Usage{Input: 40, Output: 20, CacheRead: 60, Reasoning: 5, reasoningReported: true}
 	if got != want {
 		t.Fatalf("got %+v want %+v", got, want)
 	}

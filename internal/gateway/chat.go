@@ -1610,12 +1610,12 @@ type cUsage struct {
 		CacheWriteTokens int `json:"cache_write_tokens"` // OpenRouter's
 	} `json:"prompt_tokens_details,omitempty"`
 	CompletionTokensDetails *struct {
-		ReasoningTokens int `json:"reasoning_tokens"`
+		ReasoningTokens *int `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details,omitempty"`
 	// ReasoningTokens is Copilot's count of them, at the top of its usage
 	// beside completion_tokens, which counts them too (probed live on
 	// gemini-4-hydrogen: "completion_tokens":88, "reasoning_tokens":48)
-	ReasoningTokens int `json:"reasoning_tokens"`
+	ReasoningTokens *int `json:"reasoning_tokens"`
 	// what others say was read from their cache, when prompt_tokens_details
 	// doesn't: DeepSeek's hits, Moonshot's cached_tokens, Mistral's
 	// num_cached_tokens (its older top-level count, which its API still
@@ -1694,6 +1694,20 @@ func (u cUsage) usage() Usage {
 	return out
 }
 
+func (u *cUsage) reasoning() *int {
+	var nested *int
+	if d := u.CompletionTokensDetails; d != nil {
+		nested = d.ReasoningTokens
+	}
+	if nested != nil && *nested != 0 {
+		return nested
+	}
+	if u.ReasoningTokens != nil && (*u.ReasoningTokens != 0 || nested == nil) {
+		return u.ReasoningTokens
+	}
+	return nested
+}
+
 // counted is the usage, and whether prompt_tokens took in what was read
 // from the cache and written to it (OpenAI's way, and every other's but
 // a relay's in Anthropic's names that counts less than its cache).
@@ -1718,11 +1732,9 @@ func (u cUsage) counted() (Usage, bool) {
 	if whole {
 		out.Input = max(u.PromptTokens-out.CacheRead-out.CacheWrite, 0)
 	}
-	if u.CompletionTokensDetails != nil {
-		out.Reasoning = u.CompletionTokensDetails.ReasoningTokens
-	}
-	if out.Reasoning == 0 {
-		out.Reasoning = u.ReasoningTokens
+	if n := u.reasoning(); n != nil {
+		out.Reasoning = *n
+		out.reasoningReported = true
 	}
 	if c := u.Credit; c != nil && *c >= 0 && *c <= creditMost {
 		out.Credits = c
@@ -2136,8 +2148,8 @@ func (d *chatDecoder) decodeWhole(data string, emit func(Event)) error {
 			emit(Event{Kind: KStop, Stop: stopFromChat(c.FinishReason)})
 		}
 	}
-	if ch.Usage != nil && (ch.Usage.PromptTokens > 0 || ch.Usage.CompletionTokens > 0 || ch.Usage.MagpieDeferred != nil || ch.Usage.Credit != nil || ch.Usage.MagpieSearches > 0) {
-		emit(Event{Kind: KUsage, Usage: ch.Usage.streamed(&d.prompt)})
+	if c := ch.Usage; c != nil && (c.PromptTokens > 0 || c.CompletionTokens > 0 || c.reasoning() != nil || c.MagpieDeferred != nil || c.Credit != nil || c.MagpieSearches > 0) {
+		emit(Event{Kind: KUsage, Usage: c.streamed(&d.prompt)})
 	}
 	return nil
 }

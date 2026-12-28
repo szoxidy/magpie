@@ -6925,6 +6925,19 @@ serves it on `/v1/responses`, `/responses` and the Codex backend's
 
 ## Reasoning counted in the usage
 
+A Responses client can send `X-Magpie-Reasoning-Usage: 1` to learn whether
+a Chat upstream counted reasoning (#11580). When neither
+`completion_tokens_details.reasoning_tokens` nor top-level
+`reasoning_tokens` gives a count, the whole reply or final stream event
+adds `usage.magpie_reasoning_unknown: true`. An explicit zero leaves the
+mark off, and a non-zero top-level `reasoning_tokens` still overrides an
+explicit nested `0` so existing numeric precedence is unchanged.
+`usage.output_tokens_details.reasoning_tokens` stays numeric, with reasoning
+included in `output_tokens`. This applies to a single-hop Chat to Responses
+translation; a chained Magpie hop over Chat still writes an explicit numeric
+zero in `Usage.chat` (`cUsage.counted`, `Usage.responses`,
+`TestChatReasoningUsageToResponses`).
+
 Codex counts a conversation's context as the last reply's usage plus its
 own estimate of the encrypted reasoning items before the last turn boundary,
 unless the reply says its usage counts them already: `x-reasoning-included`,

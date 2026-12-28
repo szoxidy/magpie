@@ -2337,9 +2337,15 @@ func (u rUsage) usage() Usage {
 
 func (u Usage) responses() map[string]any {
 	in := u.prompt()
+	if u.reasoningReported {
+		u.Reasoning = min(u.Reasoning, u.Output)
+	}
 	out := map[string]any{"input_tokens": in, "output_tokens": u.Output, "total_tokens": in + u.Output,
 		"input_tokens_details":  map[string]any{"cached_tokens": u.CacheRead, "cache_write_tokens": u.CacheWrite},
 		"output_tokens_details": map[string]any{"reasoning_tokens": u.Reasoning}}
+	if u.markUnknownReasoning && !u.reasoningReported {
+		out["magpie_reasoning_unknown"] = true
+	}
 	if d := u.Deferred; d != nil && d.prompt()+d.Output > 0 {
 		out["magpie_deferred"] = map[string]any{"input_tokens": d.prompt(), "output_tokens": d.Output,
 			"cached_tokens": d.CacheRead, "cache_write_tokens": d.CacheWrite}
@@ -3002,6 +3008,8 @@ type responsesEncoder struct {
 	col    collector
 	named  map[string]nsTool // the request's namespaced tools
 	marked bool              // Request.marked
+
+	markUnknownReasoning bool
 	// call is the open function_call item's id and name, kept here: the
 	// collector's last part isn't it once a hidden thinking block (signed
 	// with no text, or redacted) has come after the call (#1786)
@@ -3438,6 +3446,7 @@ func (e *responsesEncoder) finish() {
 	e.closeItem()
 	status, typ := "completed", "response.completed"
 	res.Usage.marked = e.marked
+	res.Usage.markUnknownReasoning = e.markUnknownReasoning
 	extra := map[string]any{"usage": res.Usage.responses(), "incomplete_details": nil}
 	if res.Stop == "length" || res.Stop == "filter" {
 		status, typ = "incomplete", "response.incomplete"

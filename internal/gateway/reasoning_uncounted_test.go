@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -10,6 +11,75 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/usage"
 )
+
+func TestChatReasoningUsageToResponses(t *testing.T) {
+	for _, c := range []struct {
+		name, earlier, fields string
+		count                 int
+		unknown               bool
+	}{
+		{"missing", "", "", 0, true},
+		{"empty details", "", `,"completion_tokens_details":{}`, 0, true},
+		{"null", "", `,"completion_tokens_details":{"reasoning_tokens":null}`, 0, true},
+		{"zero", "", `,"completion_tokens_details":{"reasoning_tokens":0}`, 0, false},
+		{"counted", "", `,"completion_tokens_details":{"reasoning_tokens":180}`, 180, false},
+		{"over output", "", `,"completion_tokens_details":{"reasoning_tokens":201}`, 200, false},
+		{"top level zero", "", `,"reasoning_tokens":0`, 0, false},
+		{"top level", "", `,"reasoning_tokens":80`, 80, false},
+		{"nested zero with top level", "", `,"completion_tokens_details":{"reasoning_tokens":0},"reasoning_tokens":80`, 80, false},
+		{"nested count with top level", "", `,"completion_tokens_details":{"reasoning_tokens":180},"reasoning_tokens":80`, 180, false},
+		{"zero before totals", `,"usage":{"reasoning_tokens":0}`, "", 0, false},
+		{"count before totals", `,"usage":{"reasoning_tokens":80}`, "", 80, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setup(t, provider.Chat, &fake{t: t, reply: sse(
+				`data: {"choices":[{"delta":{"reasoning_content":"checking"}}]}`,
+				`data: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]`+c.earlier+`}`,
+				`data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":200`+c.fields+`}}`,
+				`data: [DONE]`)})
+			for _, stream := range []bool{false, true} {
+				body := fmt.Sprintf(`{"model":"fake/m1","input":"hello","stream":%t}`, stream)
+				code, raw := postWith(t, "/v1/responses", body, map[string]string{"X-Magpie-Reasoning-Usage": "1"})
+				if code != 200 || !strings.Contains(raw, `"text":"checking"`) {
+					t.Fatalf("stream=%t: %d %s", stream, code, raw)
+				}
+				res, _ := parseResponsesFinalAndEvents(t, stream, raw)
+				u := res["usage"].(map[string]any)
+				unknown, marked := u["magpie_reasoning_unknown"]
+				if u["input_tokens"] != float64(10) || u["output_tokens"] != float64(200) || u["total_tokens"] != float64(210) ||
+					u["output_tokens_details"].(map[string]any)["reasoning_tokens"] != float64(c.count) ||
+					marked != c.unknown || marked && unknown != true {
+					t.Errorf("stream=%t: usage %v, want reasoning %d, unknown %t", stream, u, c.count, c.unknown)
+				}
+			}
+		})
+	}
+}
+
+func TestChatReasoningUsageOptIn(t *testing.T) {
+	setup(t, provider.Chat, &fake{t: t, reply: deepseekReply})
+	code, raw := post(t, "/v1/responses", `{"model":"fake/m1","input":"hello","stream":false}`)
+	if code != 200 || strings.Contains(raw, "magpie_reasoning_unknown") || !strings.Contains(raw, `"reasoning_tokens":0`) {
+		t.Fatalf("default reply: %d %s", code, raw)
+	}
+	setup(t, provider.Chat, &fake{t: t, reply: sse(
+		`data: {"choices":[{"delta":{"reasoning_content":"checking"}}]}`,
+		`data: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}`,
+		`data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":200,"completion_tokens_details":{"reasoning_tokens":0},"reasoning_tokens":80}}`,
+		`data: [DONE]`)})
+	for _, stream := range []bool{false, true} {
+		body := fmt.Sprintf(`{"model":"fake/m1","input":"hello","stream":%t}`, stream)
+		code, raw := post(t, "/v1/responses", body)
+		if code != 200 || strings.Contains(raw, "magpie_reasoning_unknown") {
+			t.Fatalf("stream=%t default reply: %d %s", stream, code, raw)
+		}
+		res, _ := parseResponsesFinalAndEvents(t, stream, raw)
+		u := res["usage"].(map[string]any)
+		if u["total_tokens"] != float64(210) || u["output_tokens_details"].(map[string]any)["reasoning_tokens"] != float64(80) {
+			t.Errorf("stream=%t default reply: usage %v, want reasoning 80 total 210", stream, u)
+		}
+	}
+}
 
 // #4545: a reply that streamed its reasoning while its usage counted none
 // of it has Reasoning 0 for "unknown", and the record says so

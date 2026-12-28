@@ -424,6 +424,7 @@ func TestMarksReadBackAsTold(t *testing.T) {
 		}
 	}
 	for name, got := range map[string]Usage{"chat": chat.usage(), "responses": resp.usage(), "messages": msgs.usage()} {
+		want.reasoningReported = name == "chat" // chat() writes an explicit zero
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s read back %+v (estimated %+v, deferred %+v)", name, got, got.Estimated, got.Deferred)
 		}

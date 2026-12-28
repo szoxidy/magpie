@@ -14267,6 +14267,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 			}
 		}
 	}
+	request.markUnknownReasoning = from == provider.Responses && to == provider.Chat && r.Header.Get("X-Magpie-Reasoning-Usage") == "1"
 	// the carried reasoning this key or account refused in the
 	// conversation (reasoning_carry.go, #4798)
 	withoutRefusedCarry(r.Context(), p, request)
@@ -15109,7 +15110,7 @@ func makeEncoder(proto provider.Protocol, w *sseWriter, r *Request) streamEncode
 	case provider.Chat:
 		return &chatEncoder{w: w, model: model, named: r.Namespaced, marked: r.marked}
 	case provider.Responses:
-		return &responsesEncoder{w: w, model: model, named: r.Namespaced, marked: r.marked}
+		return &responsesEncoder{w: w, model: model, named: r.Namespaced, marked: r.marked, markUnknownReasoning: r.markUnknownReasoning}
 	case provider.Gemini:
 		return &geminiEncoder{w: w, model: model, opened: time.Now()}
 	}
@@ -15136,6 +15137,7 @@ func render(proto provider.Protocol, res Result, r *Request) []byte {
 	case provider.Chat:
 		return renderChat(res, model, r.Namespaced)
 	case provider.Responses:
+		res.Usage.markUnknownReasoning = r.markUnknownReasoning
 		return renderResponses(res, model, r.Namespaced)
 	case provider.Gemini:
 		if r.hideThoughts {
