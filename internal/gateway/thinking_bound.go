@@ -37,10 +37,15 @@ import (
 // the agent wrote them. Only Claude's refusal text starts it, so no other
 // vendor's request changes.
 
+// A relay may quote encrypted_content, including in a JSON error body.
+// The refusal must be about the field itself, not another item nearby.
+const callerRefusal = "\\bencrypted[ _]content(?:`|'|\\\\?\")?\\s+was not issued to this caller\\b"
+
 // boundRefusal is Claude's refusal of a thinking block it didn't sign for
 // this conversation or account: the signature's wording, the newer
-// binding's, and a redacted_thinking block's.
-var boundRefusal = lazyre.New("(?i)invalid `?signature`? in `?thinking`? block|bound to a different conversation|not created in this conversation|invalid data in `?redacted_thinking`? block")
+// binding's, a redacted_thinking block's, and a relay's rejection of a
+// replayed reasoning encrypted_content block (#11824).
+var boundRefusal = lazyre.New("(?i)invalid `?signature`? in `?thinking`? block|bound to a different conversation|not created in this conversation|invalid data in `?redacted_thinking`? block|" + callerRefusal)
 
 // boundAt is where the refusal says the block is: messages.<m>.content.<b>.
 var boundAt = lazyre.New(`messages\.(\d+)\.content\.(\d+)`)

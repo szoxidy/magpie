@@ -399,3 +399,122 @@ func TestThoughtSignatureRefusalScopedPerModelOnSharedRelay(t *testing.T) {
 		t.Errorf("req 3 = %+v, want deepseek-model on same relay to keep ds-sig-1", seen[3])
 	}
 }
+
+// A relay may refuse a replayed redacted_thinking block without naming
+// its position. Check the caller's two reply formats and the next turn.
+func TestResponsesToMessagesEncryptedContentNotIssuedToCallerRetries(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			replayRefusedReasoning(t, stream)
+		})
+	}
+}
+
+func replayRefusedReasoning(t *testing.T, stream bool) {
+	fresh(t)
+	var mu sync.Mutex
+	var hadRedacted []bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		hasRedacted := false
+		for _, m := range gjson.GetBytes(b, "messages").Array() {
+			for _, blk := range m.Get("content").Array() {
+				if blk.Get("type").String() == "redacted_thinking" {
+					hasRedacted = true
+				}
+			}
+		}
+		mu.Lock()
+		hadRedacted = append(hadRedacted, hasRedacted)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if hasRedacted {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"zenmux: reasoning `+"`encrypted_content`"+` was not issued to this caller (request_id: a22412a3827742789bcbd9efd3e26911)"}}`)
+			return
+		}
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, sse(
+				`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"meta/muse-ember-1.1","content":[],"usage":{"input_tokens":10}}}`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"zenmux-sealed-1"}}`,
+				`data: {"type":"content_block_stop","index":0}`,
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+				`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hello from zenmux"}}`,
+				`data: {"type":"content_block_stop","index":1}`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`,
+				`data: {"type":"message_stop"}`))
+			return
+		}
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"meta/muse-ember-1.1","content":[{"type":"redacted_thinking","data":"zenmux-sealed-1"},{"type":"text","text":"hello from zenmux"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`)
+	}))
+	t.Cleanup(srv.Close)
+	if err := provider.Save(provider.Provider{
+		ID:        "zenmux",
+		Name:      "ZenMux",
+		Key:       "k",
+		Anthropic: srv.URL,
+		Models:    []string{"meta/muse-ember-1.1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	post := func(more string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"model":"zenmux/meta/muse-ember-1.1","stream":%t,"store":false,"include":["reasoning.encrypted_content"],
+			"input":[{"type":"message","role":"user","content":"turn 1"}%s]}`, stream, more)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		s.Handler().ServeHTTP(rec, req)
+		reply := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(reply, "hello from zenmux") {
+			t.Fatalf("POST /v1/responses: status %d: %s", rec.Code, reply)
+		}
+		if stream {
+			for _, line := range strings.Split(reply, "\n") {
+				data := strings.TrimPrefix(line, "data: ")
+				if gjson.Get(data, "type").String() == "response.completed" {
+					return gjson.Get(data, "response").Raw
+				}
+			}
+			t.Fatalf("no response.completed in %s", reply)
+		}
+		return reply
+	}
+	first := post("")
+	item := gjson.Get(first, `output.#(type=="reasoning")`)
+	if item.Get("encrypted_content").String() == "" {
+		t.Fatalf("no sealed reasoning: %s", first)
+	}
+	more := `,` + item.Raw + `,{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello from zenmux"}]},
+		{"type":"message","role":"user","content":"turn 2"}`
+	post(more)
+	post(more)
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Turn 1: [false]; Turn 2: [true (400), false (200)]; Turn 3: [false (200)].
+	want := []bool{false, true, false, false}
+	if !slices.Equal(hadRedacted, want) {
+		t.Fatalf("upstream redacted_thinking sequence = %v, want %v", hadRedacted, want)
+	}
+}
+
+func TestReasoningCallerRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		msg  string
+		want bool
+	}{
+		{"zenmux: reasoning `encrypted_content` was not issued to this caller (request_id: abc)", true},
+		{`reasoning "encrypted_content" was not issued to this caller`, true},
+		{"encrypted content was not issued to this caller", true},
+		{"encrypted_content is valid, but the key was not issued to this caller", false},
+		{"other_encrypted_content was not issued to this caller", false},
+		{"encrypted_content was not issued to this caller_id", false},
+	} {
+		if boundRefusal.MatchString(tc.msg) != tc.want || foreignReasoning.MatchString(tc.msg) != tc.want {
+			t.Errorf("Messages and Responses should both match %q: %t", tc.msg, tc.want)
+		}
+	}
+}
