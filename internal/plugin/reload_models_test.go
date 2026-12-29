@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -224,4 +225,79 @@ func TestReloadTakesAnotherMagpiesList(t *testing.T) {
 	h.answer <- func(uint64) error { return errors.New("host exited") }
 	Refreshed()
 	wantModels(t, "after this host's listing failed", "glm-53", "qwen4-max", "kimi-k3", "glm-6")
+}
+
+// TestCachedAdoptsNewerPluginProvidersFromAnotherProcess (#11797): when a
+// running gateway cached 0 models for a dynamic provider plugin and a CLI
+// command (`magpie sync` or `magpie provider models`) later writes a newer
+// plugin-providers.json without touching plugins.json, Cached adopts the
+// updated model list immediately (including same-tick writes of a different
+// size) and notifies OnListed listeners, while still ignoring older files.
+func TestCachedAdoptsNewerPluginProvidersFromAnotherProcess(t *testing.T) {
+	reloadSandbox(t)
+	// Start from a 0-model listing kept in memory and on disk.
+	keepProviders([]Provider{dumate()}, nil)
+	if got := reloadModels(); len(got) != 0 {
+		t.Fatalf("initial empty listing: got %v, want empty", got)
+	}
+
+	Told()
+	var notified atomic.Int64
+	onListedMu.Lock()
+	was := onListed
+	onListed = []func(){func() { notified.Add(1) }}
+	onListedMu.Unlock()
+	t.Cleanup(func() {
+		Told()
+		onListedMu.Lock()
+		onListed = was
+		onListedMu.Unlock()
+	})
+	provMu.Lock()
+	epoch := provEpoch
+	provMu.Unlock()
+
+	// An older file on disk is still ignored.
+	staleProviders(t)
+	if got := reloadModels(); len(got) != 0 {
+		t.Fatalf("older plugin-providers.json overwrote cache: got %v, want empty", got)
+	}
+
+	// Simulate another process (`magpie sync`) writing plugin-providers.json
+	// with 2 newly available models and a newer mtime, without touching
+	// plugins.json or package.json.
+	b, err := json.Marshal([]Provider{dumate("model-a", "model-b")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(providersPath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(providersPath(), later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	wantModels(t, "after CLI wrote newer plugin-providers.json", "model-a", "model-b")
+	Told()
+	if notified.Load() != 1 {
+		t.Fatal("OnListed was not notified when newer plugin-providers.json was adopted")
+	}
+
+	// A background listing begun before the CLI's must not undo it.
+	keepProviders([]Provider{dumate()}, &epoch)
+	wantModels(t, "after a late empty answer", "model-a", "model-b")
+
+	// Same filesystem timestamp tick with a different file size is also adopted.
+	b2, err := json.Marshal([]Provider{dumate("model-a", "model-b", "model-c")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(providersPath(), b2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(providersPath(), later, later); err != nil {
+		t.Fatal(err)
+	}
+	wantModels(t, "after same-tick different-size write", "model-a", "model-b", "model-c")
 }

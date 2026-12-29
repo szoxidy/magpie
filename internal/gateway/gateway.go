@@ -1209,7 +1209,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	// what another process writes to them is seen at once, not on the
 	// loops' next look (#3185)
 	rt, watched := pluginrt.Path(), []string{settings.Path(), provider.Path(), plugin.ListPath(), plugin.ToolsPath(), access.Path()}
-	bg.Go("filememo.Watch", func() { filememo.Watch(freshCtx, append([]string{rt}, watched...)...) })
+	bg.Go("filememo.Watch", func() { filememo.Watch(freshCtx, append([]string{rt, plugin.ProvidersPath()}, watched...)...) })
 	bg.Go("pluginrt.KeepFresh", func() { pluginrt.KeepFresh(freshCtx, filememo.OthersEvery, watched...) })
 	// and Share on local network, or the port, changed in another magpie
 	// or by hand moves the gateway here too (follow_listen.go)

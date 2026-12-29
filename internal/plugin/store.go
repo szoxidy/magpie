@@ -691,6 +691,7 @@ func KeepNoticing(ctx context.Context, every func() time.Duration) {
 			// listed again now, as the Plugins page asks its host at once
 			Cached()
 		}
+		adoptListedElsewhere()
 		select {
 		case <-ctx.Done():
 			return

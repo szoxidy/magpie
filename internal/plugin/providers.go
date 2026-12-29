@@ -10,7 +10,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/settings"
@@ -485,9 +485,14 @@ var (
 	// provKeptAt is when provCache was kept: plugin-providers.json's
 	// time once this magpie wrote it, else when the list was kept. A
 	// file another magpie wrote later is its newer listing
-	// (listedElsewhere); one from before is no news, its own write
-	// having failed (a rename Windows refused) or not.
-	provKeptAt time.Time
+	// (syncListedElsewhere); one from before is no news, its own write
+	// having failed (a rename Windows refused) or not. provFileSize is
+	// the size of plugin-providers.json as last written or adopted here
+	// (-1 when none was written/adopted), so another process writing a
+	// different-sized file within the same filesystem timestamp tick is
+	// still noticed.
+	provKeptAt   time.Time
+	provFileSize int64 = -1
 )
 
 // listScope is what a listing asks of the plugins. Its zero value asks
@@ -574,7 +579,11 @@ func relistWait() time.Duration {
 	return min(d, relistMost)
 }
 
-func providersPath() string { return filepath.Join(settings.Dir(), "plugin-providers.json") }
+func providersPath() string { return appdir.Join(settings.Dir(), "plugin-providers.json") }
+
+// ProvidersPath is the path to plugin-providers.json, watched so another
+// magpie's listing (magpie sync, magpie provider models) is seen at once.
+func ProvidersPath() string { return providersPath() }
 
 // ListedAt is when the plugins last listed their providers and models, as
 // a built-in's list is dated by when it was fetched.
@@ -697,13 +706,7 @@ func ProvidersAsking(ctx context.Context, ids ...string) ([]Provider, error) {
 		ps, _ = publishProviders(ps, &epoch, ids)
 		return ps, nil
 	}
-	ps = commitProviders(ps, nil)
-	provMu.Lock()
-	if provEpoch == epoch {
-		provScope.listed()
-	}
-	provMu.Unlock()
-	return ps, nil
+	return commitProviders(ps, &epoch), nil
 }
 
 // refreshKey marks a context as the user's own refresh (UserRefresh).
@@ -790,11 +793,11 @@ func keepProviders(ps []Provider, epoch *uint64) (kept, before []Provider) {
 func publishProviders(ps []Provider, epoch *uint64, asked []string) (kept, before []Provider) {
 	// Serialize publishers without blocking Cached on Windows rename retries.
 	provWriteMu.Lock()
-	defer provWriteMu.Unlock()
 	provMu.Lock()
 	stale := epoch != nil && provEpoch != *epoch
 	if stale && asked == nil {
 		provMu.Unlock()
+		provWriteMu.Unlock()
 		return ps, nil
 	}
 	ps = keepListed(ps, provCache)
@@ -805,6 +808,7 @@ func publishProviders(ps []Provider, epoch *uint64, asked []string) (kept, befor
 	was := provCache
 	provCache = ps
 	provKeptAt = time.Now()
+	provFileSize = -1
 	if asked == nil {
 		provGood, provTried = true, true
 		if epoch != nil {
@@ -825,10 +829,12 @@ func publishProviders(ps []Provider, epoch *uint64, asked []string) (kept, befor
 			if st, err := os.Stat(providersPath()); err == nil {
 				provMu.Lock()
 				provKeptAt = st.ModTime()
+				provFileSize = st.Size()
 				provMu.Unlock()
 			}
 		}
 	}
+	provWriteMu.Unlock()
 	if err != nil || !sameList(was, b) {
 		listed()
 		return ps, was
@@ -1191,7 +1197,7 @@ func keepUnloaded(ps, last []Provider) []Provider {
 
 // keepListedMeanwhile is what checkList keeps for Cached while the host,
 // started again with the plugins as they are now, lists them: the list
-// kept here, with what another magpie listed since it (listedElsewhere)
+// kept here, with what another magpie listed since it (syncListedElsewhere)
 // over it. checkList forgot the list kept here and left Cached the file
 // alone, so whenever the file was missing, unreadable or older than the
 // list (a write Windows refused), a plugin's models left /v1/models, the
@@ -1202,50 +1208,74 @@ func keepUnloaded(ps, last []Provider) []Provider {
 // gives nothing of a plugin plugins.json doesn't have on, and the next
 // listing keeps nothing of one not installed (keepUnloaded).
 func keepListedMeanwhile() {
-	// no listing is kept meanwhile, as it would be lost under this one
+	// noticeList tells the listeners of the change itself.
+	syncListedElsewhere()
+}
+
+// The provider list is asked for by many models in one request. As for
+// listStampHeld, another request or a write noticed by Watch looks again.
+var providersHeld filememo.Once[os.FileInfo]
+
+func providersInfo() os.FileInfo {
+	st, _ := os.Stat(providersPath())
+	return st
+}
+
+func newerListing(st os.FileInfo, at time.Time, size int64) bool {
+	return st != nil && (st.ModTime().After(at) || size >= 0 && st.ModTime().Equal(at) && st.Size() != size)
+}
+
+func adoptListedElsewhere() {
+	provMu.Lock()
+	kept, at, size := provCache != nil, provKeptAt, provFileSize
+	provMu.Unlock()
+	if kept && newerListing(providersHeld.Get(providersPath(), providersInfo), at, size) {
+		if syncListedElsewhere() {
+			listed()
+		}
+	}
+}
+
+// syncListedElsewhere merges a newer listing from another process, if
+// any. Check the file again under the publishing lock, and tell listeners
+// of a changed list only after releasing both locks.
+func syncListedElsewhere() bool {
 	provWriteMu.Lock()
 	defer provWriteMu.Unlock()
 	provMu.Lock()
-	last, at := provCache, provKeptAt
+	last, at, size := provCache, provKeptAt, provFileSize
 	provMu.Unlock()
 	if last == nil {
-		return // nothing kept here: Cached reads the file
+		return false
 	}
-	saved, mod, ok := listedElsewhere(at)
-	if !ok {
-		return
-	}
-	// a list the other magpie's plugin fell back to is the one told
-	// here, and a plugin it had none of keeps what it listed here
-	ps := keepUnloaded(keepListed(saved, last), last)
-	provMu.Lock()
-	provCache, provKeptAt = ps, mod
-	provMu.Unlock()
-}
-
-// listedElsewhere is plugin-providers.json, and when it was written, when
-// another magpie wrote it after at: false when it was written before (this
-// magpie's own list, or an older one its write didn't replace), is missing
-// or can't be read. What it gives is its own to change.
-func listedElsewhere(at time.Time) ([]Provider, time.Time, bool) {
-	st, err := os.Stat(providersPath())
-	if err != nil || !st.ModTime().After(at) {
-		return nil, time.Time{}, false
+	st := providersInfo()
+	if !newerListing(st, at, size) {
+		return false
 	}
 	b, err := steady.ReadFile(providersPath())
-	var ps []Provider
-	if err != nil || json.Unmarshal(b, &ps) != nil || ps == nil {
-		return nil, time.Time{}, false
+	var saved []Provider
+	if err != nil || int64(len(b)) != st.Size() || json.Unmarshal(b, &saved) != nil || saved == nil {
+		return false
 	}
-	return ps, st.ModTime(), true
+	// A fallback keeps a good list, and an installed plugin that could
+	// not load keeps its providers as on a listing of our own.
+	ps := keepUnloaded(keepListed(saved, last), last)
+	provMu.Lock()
+	provCache, provKeptAt, provFileSize = ps, st.ModTime(), st.Size()
+	provEpoch++ // an older host answer must not overwrite this listing
+	provMu.Unlock()
+	filememo.Look(providersPath())
+	merged, err := json.Marshal(ps)
+	return err != nil || !sameList(last, merged)
 }
 
 // UseCached is for tests: Cached answers with ps, as though the plugins
 // had just been asked, without Bun; nil forgets them.
 func UseCached(ps []Provider) {
+	provWriteMu.Lock()
 	provMu.Lock()
 	provCache, provGood, provTried = ps, ps != nil, ps != nil
-	provKeptAt = time.Now()
+	provKeptAt, provFileSize = time.Now(), -1
 	// a refresh in flight began under what this replaces: what it read
 	// must not go over it
 	provEpoch++
@@ -1253,6 +1283,7 @@ func UseCached(ps []Provider) {
 		provCancel()
 	}
 	provMu.Unlock()
+	provWriteMu.Unlock()
 	// as asked with the plugins as they are now
 	seeList(ps != nil)
 }
@@ -1262,6 +1293,7 @@ func UseCached(ps []Provider) {
 // is known (none kept, plugin-providers.json missing or unreadable), which
 // is never "no providers".
 func Listed() ([]Provider, bool) {
+	adoptListedElsewhere()
 	provMu.Lock()
 	ps := provCache
 	provMu.Unlock()
@@ -1407,6 +1439,7 @@ func Settle() {
 // refreshed from plugin-auth.json and without starting the host.
 func CachedBySpec() map[string][]Provider {
 	checkList()
+	adoptListedElsewhere()
 	l := list()
 	if len(l.Plugins) == 0 {
 		return nil
@@ -1444,6 +1477,7 @@ func CachedBySpec() map[string][]Provider {
 // provider's sign-in is read afresh from plugin-auth.json.
 func Cached() []Provider {
 	checkList()
+	adoptListedElsewhere()
 	l := list() // one read of plugins.json for the whole call
 	provMu.Lock()
 	ps := provCache

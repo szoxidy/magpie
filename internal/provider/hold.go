@@ -30,12 +30,13 @@ var held struct {
 	// fgen is filememo's generation it was built in: a write that only
 	// tells filememo (settings.Save, an account's file) has it built again
 	fgen uint64
-	// roots is the providers' and the settings' files as last looked at
-	roots [2]rootStamp
+	// roots is the providers', settings' and plugin-providers' files as last
+	// looked at
+	roots [3]rootStamp
 	// stamp and stampEnv are StampNow's files and environment as a
 	// request holding the catalog last looked at them, at stampAt
 	// (stampNowFiles)
-	stamp    [3]rootStamp
+	stamp    [4]rootStamp
 	stampEnv uint64
 	stampAt  time.Time
 }
@@ -56,8 +57,8 @@ func stampOf(path string) rootStamp {
 }
 
 // heldFreshLocked drops what is built when a file was written since, by
-// this process (filememo.Gen) or, for the providers' and the settings'
-// files, by another (the CLI's "magpie group add", seen by the next
+// this process (filememo.Gen) or, for providers, settings and the plugins' listing
+// by another (the CLI's "magpie group add", seen by the next
 // request, not a second later). Called with held held.
 func heldFreshLocked(look bool) {
 	if g := filememo.Gen(); g != held.fgen {
@@ -67,7 +68,7 @@ func heldFreshLocked(look bool) {
 	if !look {
 		return
 	}
-	for i, path := range [2]string{Path(), settings.Path()} {
+	for i, path := range [3]string{Path(), settings.Path(), plugin.ProvidersPath()} {
 		if st := stampOf(path); st != held.roots[i] {
 			held.roots[i] = st
 			held.built = nil
@@ -164,14 +165,14 @@ func dropHeld() {
 // Two equal stamps mean nothing magpie wrote or was told of came between
 // them: no Changed (a provider, an account, a setting saved), no plugin's
 // change, no catalog.Reset or Touched, no filememo.Forget, the same
-// environment, and the providers', the settings' and the catalog's own
+// environment, and the providers', settings', plugins' and catalog's
 // files with the same time and size, as another process leaves them.
 // What it can't see — another app rewriting an account's file, a model
 // retired by its date — a caller that keeps what it built across stamps
 // builds again now and then all the same.
 type Stamp struct {
 	gen, fgen, env uint64
-	roots          [3]rootStamp
+	roots          [4]rootStamp
 }
 
 // StampNow is the Stamp as things are now.
@@ -189,13 +190,13 @@ var stampLooks atomic.Int64
 // stampNowFiles is the files' part of StampNow: looked at once by a
 // request holding the catalog and its overlapping ones, for heldFor at
 // most, as what is held is. KeptListing takes a stamp for every
-// provider, and its three stats a provider were most of what a
+// provider, and its stats per provider were most of what a
 // Providers page poll spent (~600 of them a poll with 200 providers).
 // Another process's write is seen by the next request, as Hold's look
 // sees it. The environment's sum is taken with them: summing it copied
 // the whole environment each time, ~6 MB of what a minute of polls
 // allocated.
-func stampNowFiles() ([3]rootStamp, uint64) {
+func stampNowFiles() ([4]rootStamp, uint64) {
 	held.Lock()
 	roots, env, fresh := held.stamp, held.stampEnv, held.holds > 0 && !held.stampAt.IsZero() && time.Since(held.stampAt) < heldFor
 	held.Unlock()
@@ -204,7 +205,7 @@ func stampNowFiles() ([3]rootStamp, uint64) {
 	}
 	stampLooks.Add(1)
 	env = environSum()
-	roots = [3]rootStamp{stampOf(Path()), stampOf(settings.Path()), stampOf(catalog.CachePath())}
+	roots = [4]rootStamp{stampOf(Path()), stampOf(settings.Path()), stampOf(catalog.CachePath()), stampOf(plugin.ProvidersPath())}
 	held.Lock()
 	if held.holds > 0 {
 		held.stamp, held.stampEnv, held.stampAt = roots, env, time.Now()

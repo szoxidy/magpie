@@ -97,3 +97,82 @@ func TestPluginModelsListedWhileTheHostReloads(t *testing.T) {
 	plugin.Told()
 	check("while the host lists them again")
 }
+
+// TestGatewayPicksUpPluginProvidersWrittenByCLI (#11797): when the running
+// gateway initially cached 0 models for a dynamic provider plugin and a CLI
+// process (`magpie sync`) writes updated models to plugin-providers.json
+// without changing plugins.json, /v1/models and provider lookup pick them up
+// without restarting the gateway.
+func TestGatewayPicksUpPluginProvidersWrittenByCLI(t *testing.T) {
+	plugin.UseCached(nil)
+	setup(t, provider.Chat, &fake{t: t})
+	defer plugin.ListInBackground(plugin.ListInBackground(false))
+	write := func(name string, v any) {
+		t.Helper()
+		b, _ := json.Marshal(v)
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(settings.Dir(), "plugins.json"), map[string]any{"plugins": []map[string]any{{"spec": "dumate-auth"}}})
+	write(filepath.Join(settings.Dir(), "plugin-auth.json"), map[string]any{"dumate": map[string]any{"type": "api", "key": "k-dumate"}})
+	plugin.Cached()
+	// Initially cached with 0 models (e.g. local daemon stopped).
+	plugin.UseCached([]plugin.Provider{{
+		ID: "dumate", Spec: "dumate-auth", Name: "Dumate",
+		Methods: []plugin.Method{{Type: "api", Label: "API key"}},
+	}})
+	t.Cleanup(func() { plugin.UseCached(nil) })
+
+	h := New().Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if strings.Contains(rec.Body.String(), `"dumate/local-a"`) {
+		t.Fatalf("unexpected model before sync: %s", rec.Body.String())
+	}
+
+	// Simulate `magpie sync` writing plugin-providers.json with 2 models.
+	models := []plugin.Model{
+		{ID: "local-a", Name: "Local A", APIID: "local-a", NPM: "@ai-sdk/openai-compatible", URL: "https://dumate.invalid/v1", Context: 1000, Output: 100},
+		{ID: "local-b", Name: "Local B", APIID: "local-b", NPM: "@ai-sdk/openai-compatible", URL: "https://dumate.invalid/v1", Context: 1000, Output: 100},
+	}
+	pp := filepath.Join(settings.Dir(), "plugin-providers.json")
+	write(pp, []plugin.Provider{{
+		ID: "dumate", Spec: "dumate-auth", Name: "Dumate",
+		NPM: "@ai-sdk/openai-compatible", API: "https://dumate.invalid/v1",
+		Methods: []plugin.Method{{Type: "api", Label: "API key"}}, Models: models,
+	}})
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(pp, later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"/v1/models", "/v1/models?kind=all"} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		for _, id := range []string{"local-a", "local-b"} {
+			if !strings.Contains(rec.Body.String(), `"dumate/`+id+`"`) {
+				t.Fatalf("after CLI sync: %s lacks dumate/%s: %d %s", path, id, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	p, err := provider.Find("dumate")
+	if err != nil {
+		t.Fatalf("after CLI sync: provider.Find(dumate): %v", err)
+	}
+	if p.Chat == "" {
+		t.Fatal("after CLI sync: dumate provider still has no chat endpoint")
+	}
+	avail := map[string]bool{}
+	for _, m := range p.Available() {
+		avail[m.ID] = true
+	}
+	for _, id := range []string{"local-a", "local-b"} {
+		if !avail[id] {
+			t.Fatalf("after CLI sync: dumate/%s missing from provider.Available()", id)
+		}
+	}
+}
