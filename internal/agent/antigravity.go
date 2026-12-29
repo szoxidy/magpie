@@ -303,12 +303,6 @@ func (f agyFile) magpieTier(path string) string {
 	return ""
 }
 
-// tierID is ref as the file's catalog lists it beside the model the file
-// starts on (gateway.AntigravityListed)
-func (f agyFile) tierID(ref string) string {
-	return gateway.AntigravityListed(ref, antigravityBase(f.model()), provider.AgentEffort("antigravity"))
-}
-
 // setTier names ref, one of magpie's models, for the file's tier at path;
 // what the user had there is stashed the first time ("-": nothing)
 func (f agyFile) setTier(path, ref string) error {
@@ -320,7 +314,7 @@ func (f agyFile) setTier(path, ref string) error {
 		}
 		stash(map[string]string{k: raw})
 	}
-	return edit.SetJSON(f.path, edit.KV{Path: path, Value: []string{f.tierID(ref)}})
+	return f.fitTiers(path, ref)
 }
 
 // untier takes magpie's model out of the file's tier at path and puts
@@ -340,19 +334,35 @@ func (f agyFile) untier(path string) error {
 	return antigravityTidy(f.path)
 }
 
-// refitTiers names each tier's model of magpie's as the catalog lists it
-// now: at a level, or by its id alone (tierID)
-func (f agyFile) refitTiers() error {
+// refitTiers names each tier as the catalog lists it now.
+func (f agyFile) refitTiers() error { return f.fitTiers("", "") }
+
+// Fit the two tiers together in catalog order. Setting flash can leave
+// flashLite without a menu, even if flashLite was picked first.
+func (f agyFile) fitTiers(path, ref string) error {
+	var tiers []string
 	for _, t := range antigravityTierFields {
-		if b := f.magpieTier(t.path); b != "" {
-			if id := f.tierID(b); id != f.tier(t.path) {
-				if err := edit.SetJSON(f.path, edit.KV{Path: t.path, Value: []string{id}}); err != nil {
-					return err
-				}
-			}
+		if t.path == path {
+			tiers = append(tiers, ref)
+		} else {
+			tiers = append(tiers, f.magpieTier(t.path))
 		}
 	}
-	return nil
+	var kv []edit.KV
+	for i, b := range tiers {
+		if b == "" {
+			continue
+		}
+		key := antigravityTierFields[i].path
+		id := gateway.AntigravityListed(b, antigravityBase(f.model()), provider.AgentEffort("antigravity"), tiers...)
+		if id != f.tier(key) {
+			kv = append(kv, edit.KV{Path: key, Value: []string{id}})
+		}
+	}
+	if len(kv) == 0 {
+		return nil
+	}
+	return edit.SetJSON(f.path, kv...)
 }
 
 // connect puts the file on magpie's gateway, starting on ref (one of
@@ -745,6 +755,9 @@ func antigravityTierField(t antigravityTier, files []agyFile, on func() (agyFile
 				var err error
 				if v == "" {
 					err = f.untier(t.path)
+					if err == nil {
+						err = f.refitTiers()
+					}
 				} else {
 					err = f.setTier(t.path, ref)
 				}

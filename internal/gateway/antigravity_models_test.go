@@ -335,7 +335,11 @@ func TestAntigravityStartModelKeepsItsLevels(t *testing.T) {
 			AntigravityStart = func() string { return ref }
 			n := AntigravityMenuModels()
 			AntigravityStart = was
-			if n != AntigravityMenuMax-len(neon)+1 || len(bases) != min(len(shown), n) {
+			capacity := AntigravityMenuMax
+			if len(shown) > capacity {
+				capacity -= len(neon) - 1
+			}
+			if n != capacity || len(bases) != min(len(shown), n) {
 				t.Errorf("AntigravityMenuModels() = %d with %d models listed", n, len(bases))
 			}
 		})
@@ -810,5 +814,67 @@ func antigravityUsedHaveMenus(t *testing.T, filler int) {
 	}
 	if n, all := AntigravityMenuModels(), len(models); n != all && (all < len(shown) || n < all) {
 		t.Errorf("AntigravityMenuModels() = %d; the list has %d models of %d", n, all, len(shown))
+	}
+}
+
+// #11780: when <= 32 models are visible, every model gets at least one entry
+// before extra effort levels for the start or favoured models take its slot.
+func TestAntigravityAllModelsFitBeforeLevels(t *testing.T) {
+	four := []string{"low", "medium", "high", "xhigh"}
+	makeShown := func(n int) []provider.Entry {
+		out := make([]provider.Entry, n)
+		for i := range n {
+			out[i] = provider.Entry{ID: fmt.Sprintf("p/m%02d", i), Efforts: four}
+		}
+		return out
+	}
+	countEntries := func(picks []antigravityPick) int {
+		total := 0
+		for _, p := range picks {
+			total += max(len(p.levels), 1)
+		}
+		return total
+	}
+
+	// 26 visible models, start with 4 levels, 7 favoured: all 26 fit in 32 entries.
+	shown := makeShown(26)
+	fav := []string{"p/m01", "p/m02", "p/m03", "p/m04", "p/m05", "p/m06", "p/m07"}
+	picks := antigravityFit(shown, "p/m00", fav)
+	if len(picks) != 26 || countEntries(picks) != AntigravityMenuMax {
+		t.Fatalf("got %d models in %d entries, want 26 in %d", len(picks), countEntries(picks), AntigravityMenuMax)
+	}
+	if len(picks[0].levels) != 4 {
+		t.Errorf("start model levels = %v, want all 4", picks[0].levels)
+	}
+	for i := 1; i <= 3; i++ {
+		if len(picks[i].levels) != 2 {
+			t.Errorf("favoured m%02d levels = %v, want 2", i, picks[i].levels)
+		}
+	}
+
+	// 31 visible models, start with 4 levels: all 31 fit; start gets 2 levels, total 32.
+	tight := antigravityFit(makeShown(31), "p/m00", fav)
+	if len(tight) != 31 || countEntries(tight) != AntigravityMenuMax {
+		t.Fatalf("tight: got %d models in %d entries, want 31 in %d", len(tight), countEntries(tight), AntigravityMenuMax)
+	}
+	if !slices.Equal(tight[0].levels, []string{"medium", "high"}) {
+		t.Errorf("tight start levels = %v, want medium and high", tight[0].levels)
+	}
+
+	plain := makeShown(31)
+	plain[0].Efforts = nil
+	without := antigravityFit(plain, "p/m00", fav)
+	if len(without) != 31 || len(without[0].levels) != 0 || len(without[1].levels) != 2 || countEntries(without) != 32 {
+		t.Errorf("start with no levels: %v", without)
+	}
+
+	// 32 visible models: all 32 fit once each, never overflowing AntigravityMenuMax.
+	long := antigravityFit(makeShown(33), "p/m32", fav)
+	if len(long) != 22 || long[len(long)-1].i != 32 || countEntries(long) != 32 {
+		t.Errorf("past the cap: %v", long)
+	}
+	full := antigravityFit(makeShown(32), "p/m00", fav)
+	if len(full) != 32 || countEntries(full) != AntigravityMenuMax {
+		t.Fatalf("full: got %d models in %d entries, want 32 in %d", len(full), countEntries(full), AntigravityMenuMax)
 	}
 }

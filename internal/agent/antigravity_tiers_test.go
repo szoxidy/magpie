@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -250,6 +251,52 @@ func TestAntigravityTiersLevelsAndFiles(t *testing.T) {
 	if !sameJSON(readFile(cfg), map[string]any{}) {
 		t.Errorf("config.json left behind:\n%s", readFile(cfg))
 	}
+}
+
+// With one slot left after the start model, flash gets a menu and flashLite
+// is listed bare, whichever field the user set first.
+func TestAntigravityTiersShareTheLastSlot(t *testing.T) {
+	home := antigravityHome(t)
+	path := filepath.Join(home, ".antigravity", "settings.json")
+	shown, _ := provider.CatalogFor("antigravity")
+	var ids []string
+	var ms []catalog.Model
+	for i := range 30 - len(shown) {
+		id := fmt.Sprintf("m%02d", i)
+		ids = append(ids, id)
+		ms = append(ms, catalog.Model{ID: id, Efforts: []string{"medium", "high"}})
+	}
+	const base = "http://127.0.0.1:1/v1"
+	if err := provider.Save(provider.Provider{ID: "p", Name: "P", Chat: base, Key: "k", Models: ids}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("p", base, ms); err != nil {
+		t.Fatal(err)
+	}
+	a := antigravity(home)
+	set := func(field, value string) {
+		t.Helper()
+		if err := a.Field(field).Set(value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(key, id string) {
+		t.Helper()
+		if got := tierIDs(t, path, key); !slices.Equal(got, []string{id}) {
+			t.Errorf("%s: got %v, want %s", key, got, id)
+		}
+	}
+	set("model", "magpie/p/m00")
+	set("flashlite", "magpie/p/m02")
+	check("flashLite", "p/m02:medium")
+	set("flash", "magpie/p/m01")
+	check("flash", "p/m01:medium")
+	check("flashLite", "p/m02")
+	set("effort", "high")
+	check("flash", "p/m01:high")
+	check("flashLite", "p/m02")
+	set("flash", "")
+	check("flashLite", "p/m02:high")
 }
 
 // Disconnect leaves the tiers to the model's own way off magpie, which
