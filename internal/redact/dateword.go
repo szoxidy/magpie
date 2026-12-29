@@ -32,12 +32,15 @@ import (
 // dateSep is what stands between a date's numbers.
 const dateSep = `(?:[ \t]*[-/.、／－][ \t]*|[ \t])`
 
+const cjkDay = `^(\d{4})[ \t]*[年년][ \t]*(\d{1,2})[ \t]*[月월][ \t]*(\d{1,2})[ \t]*[日号號일]?`
+
 var (
-	dateYMD   = lazyre.New(`^(\d{4})` + dateSep + `(\d{1,2})` + dateSep + `(\d{1,2})\.?$`)
-	dateCJK   = lazyre.New(`^(\d{4})[ \t]*[年년][ \t]*(\d{1,2})[ \t]*[月월][ \t]*(\d{1,2})[ \t]*[日号號일]?$`)
-	dateDMY   = lazyre.New(`^(\d{1,2})` + dateSep + `(\d{1,2})` + dateSep + `(\d{4})$`)
-	dateNameF = lazyre.New(`^([A-Za-z]+)\.?[ \t]+(\d{1,2})(?:st|nd|rd|th)?,?[ \t]+(\d{4})$`)
-	dateNameB = lazyre.New(`^(\d{1,2})(?:st|nd|rd|th)?(?:[ \t]+|-)([A-Za-z]+)\.?,?(?:[ \t]+|-)(\d{4})$`)
+	dateYMD     = lazyre.New(`^(\d{4})` + dateSep + `(\d{1,2})` + dateSep + `(\d{1,2})\.?$`)
+	dateCJK     = lazyre.New(cjkDay + "$")
+	dateCJKHead = lazyre.New(cjkDay + `(?:\D|$)`)
+	dateDMY     = lazyre.New(`^(\d{1,2})` + dateSep + `(\d{1,2})` + dateSep + `(\d{4})$`)
+	dateNameF   = lazyre.New(`^([A-Za-z]+)\.?[ \t]+(\d{1,2})(?:st|nd|rd|th)?,?[ \t]+(\d{4})$`)
+	dateNameB   = lazyre.New(`^(\d{1,2})(?:st|nd|rd|th)?(?:[ \t]+|-)([A-Za-z]+)\.?,?(?:[ \t]+|-)(\d{4})$`)
 )
 
 var monthNames = []string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
@@ -94,6 +97,42 @@ func parseDateWord(w string) (y, m, d int, ok bool) {
 		return 0, 0, 0, false
 	}
 	return y, m, d, realDate(y, m, d)
+}
+
+// passwordDate checks the date where the label rule stopped: at the
+// year of a CJK date, or the hour of a timestamp. A PIN on its own stays
+// a password, even when its eight digits could be a date (#11792).
+func passwordDate(s string, a, b int) bool {
+	v := s[a:b]
+	if len(v) == 4 {
+		g := dateCJKHead.FindStringSubmatch(s[a:])
+		if g == nil {
+			return false
+		}
+		y, _ := strconv.Atoi(g[1])
+		m, _ := strconv.Atoi(g[2])
+		d, _ := strconv.Atoi(g[3])
+		return realDate(y, m, d)
+	}
+	if len(v) < 8 || v[0] < '0' || v[0] > '9' {
+		return false
+	}
+	if i := strings.IndexAny(v, "Tt"); i >= 0 && timestampValue(v) {
+		hour, _, _ := strings.Cut(v[i+1:], ":")
+		h, err := strconv.Atoi(strings.TrimRight(hour, "Zz"))
+		if err != nil || h > 23 {
+			return false
+		}
+		v = v[:i]
+	}
+	if g := dateDMY.FindStringSubmatch(v); g != nil {
+		p, _ := strconv.Atoi(g[1])
+		q, _ := strconv.Atoi(g[2])
+		y, _ := strconv.Atoi(g[3])
+		return realDate(y, p, q) || realDate(y, q, p)
+	}
+	_, _, _, ok := parseDateWord(v)
+	return ok
 }
 
 // dateForms is a pattern for the date y-m-d in each form a date word
