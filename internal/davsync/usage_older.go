@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/backup"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -150,24 +152,35 @@ func takeOlder(ctx context.Context, c Config, u *usageState, fs files, listed ma
 // still went on, and never since: the one there lacks calls.
 const inPart = "in part"
 
-// putOlder puts this computer's days from keep to the window on the server,
-// the newest first: those it doesn't have there yet, own being the ones
-// listed. A day already there is left as it is, unless it is sealed with a
-// passphrase this computer no longer has: nobody syncing could read it.
+// putOlder checks for calls recovered since an older day was shared
+// (#11717). Once after upgrade, once a day and on Sync now, not at every
+// 15-minute poll. The server listing also tells us of a missing day.
 func putOlder(ctx context.Context, c Config, u *usageState, fs files, d usage.SharedDay, keep, from string, own map[string]string) error {
 	if keep >= from {
-		u.Back = ""
+		u.Back, u.Before, u.Reviewed = "", "", ""
 		return nil
 	}
-	if u.Back != "" && u.Back <= keep {
-		u.Back = keep // the days before it are gone from the server
+	if u.Back != "" && u.Back <= keep && u.Reviewed == from {
+		complete := true
+		for day, sent := range u.Sent {
+			if day >= keep && day < from && (own[day] == "" || sent == "there" || sent == inPart) {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			u.Back = keep
+			return nil
+		}
+	}
+	if ctx.Err() != nil {
 		return nil
 	}
+	u.Back = ""
 	start, err := time.ParseInLocation(time.DateOnly, keep, time.Local)
 	if err != nil { // every day
 		start = time.Date(2000, 1, 1, 0, 0, 0, 0, time.Local)
 	}
-	// a day read in part would stay in part on the server
 	if f := usage.WholeLog(start); f != nil {
 		return f
 	}
@@ -178,38 +191,139 @@ func putOlder(ctx context.Context, c Config, u *usageState, fs files, d usage.Sh
 			days[day] = []usage.SharedCall{}
 		}
 	}
-	var todo []string
-	for day := range days {
-		if day >= keep && day < from && (u.Sent[day] == "" || u.Sent[day] == inPart) {
-			todo = append(todo, day)
+	// No local rows to send: let the next daily check or Sync now find
+	// them. Leaving a missing file or a legacy marker here would rebuild
+	// the entire history every 15 minutes.
+	for day, sent := range u.Sent {
+		if day >= keep && day < from && (own[day] == "" || sent == "there" || sent == inPart) {
+			if _, ok := days[day]; !ok {
+				delete(u.Sent, day)
+			}
 		}
 	}
-	slices.SortFunc(todo, func(a, b string) int { return strings.Compare(b, a) })
-	until := time.Now().Add(olderFor)
-	for i, day := range todo {
-		if i == olderWrites || time.Now().After(until) || ctx.Err() != nil {
-			return nil // the next share goes on
+	var older []string
+	for day := range days {
+		if day >= keep && day < from && (u.Before == "" || day < u.Before) {
+			older = append(older, day)
 		}
-		if f, ok := own[day]; ok && u.Sent[day] != inPart {
-			sealed, err := fs.read(ctx, f)
-			if err != nil {
-				return err
-			}
-			if _, err := openSealed(sealed, f, c.Passphrase); err == nil {
-				u.Sent[day] = "there"
-				continue
-			}
+	}
+	slices.SortFunc(older, func(a, b string) int { return strings.Compare(b, a) })
+	until := time.Now().Add(olderFor)
+	done := 0
+	var fault error
+	defer func() {
+		if fault != nil {
+			u.Before = "" // the next check includes failed days too
+		}
+	}()
+	for _, day := range older {
+		if done >= olderWrites || time.Now().After(until) || ctx.Err() != nil {
+			return fault
+		}
+		// A renamed computer, a repo no longer mounted or a session no
+		// longer readable must not replace a more complete day.
+		count := "calls:" + strconv.Itoa(len(days[day]))
+		sent, file := u.Sent[day], own[day]
+		if file != "" && sent == count {
+			u.Before = day
+			continue
 		}
 		d.Day, d.Calls, d.Served = day, days[day], served[day]
 		plain, err := json.Marshal(d)
 		if err != nil {
 			return err
 		}
-		if err := writeSealed(ctx, fs, d.Computer+"-"+day+usageExt, plain, c.Passphrase); err != nil {
-			return err
+		if file == "" || sent != sum(plain) {
+			done++
+			stored, err := repairOlder(ctx, c, fs, d, file, plain)
+			if err != nil {
+				if fault == nil {
+					fault = err
+				}
+				continue // try the other days too
+			}
+			if !stored {
+				// The local rows didn't cover the old day. Don't remember
+				// their count as sent: recovery may replace a row in place.
+				delete(u.Sent, day)
+				u.Before = day
+				continue
+			}
 		}
-		u.Sent[day] = sum(plain)
+		u.Sent[day], u.Before = count, day
 	}
-	u.Back = keep
-	return nil
+	u.Before = ""
+	if fault == nil {
+		u.Back, u.Reviewed = keep, from
+	}
+	return fault
+}
+
+// repairOlder replaces a readable day only with a more complete one.
+// The local served-id list expires after the recent window. Its older
+// entries on the server still keep reported copies from counting twice.
+func repairOlder(ctx context.Context, c Config, fs files, d usage.SharedDay, file string, plain []byte) (bool, error) {
+	if file != "" {
+		sealed, err := fs.read(ctx, file)
+		if err != nil {
+			return false, err
+		}
+		opened, err := unseal(sealed, c.Passphrase)
+		if err == nil {
+			var old usage.SharedDay
+			if err := json.Unmarshal(opened, &old); err != nil {
+				return false, err
+			}
+			if old.Day != d.Day || old.Computer != d.Computer {
+				return false, fmt.Errorf("usage day does not match %s", file)
+			}
+			if len(old.Calls) >= len(d.Calls) {
+				return true, nil
+			}
+			// More rows need not include all of the old ones: an agent's
+			// sessions may be unreadable while gateway calls reappear.
+			if !includesCalls(d.Calls, old.Calls) {
+				return false, nil
+			}
+			if len(old.Served) > 0 {
+				d.Served = append(d.Served, old.Served...)
+				slices.Sort(d.Served)
+				d.Served = slices.Compact(d.Served)
+				plain, err = json.Marshal(d)
+				if err != nil {
+					return false, err
+				}
+			}
+		} else if !errors.Is(err, backup.ErrPassphrase) {
+			return false, err
+		}
+	}
+	err := writeSealed(ctx, fs, d.Computer+"-"+d.Day+usageExt, plain, c.Passphrase)
+	return err == nil, err
+}
+
+// Calls can share a timestamp, have no request id and change order when
+// a session file reappears. Each old row must still have its own match.
+func includesCalls(now, old []usage.SharedCall) bool {
+	type identity struct {
+		at                             int64
+		request, agent, session, model string
+		input, output                  int
+	}
+	key := func(c usage.SharedCall) identity {
+		return identity{c.Time.UnixNano(), c.RequestID, c.Agent, c.Session, c.Model, c.Input, c.Output}
+	}
+	need := make(map[identity]int, len(old))
+	for _, c := range old {
+		need[key(c)]++
+	}
+	for _, c := range now {
+		k := key(c)
+		if n := need[k]; n == 1 {
+			delete(need, k)
+		} else if n > 1 {
+			need[k]--
+		}
+	}
+	return len(need) == 0
 }

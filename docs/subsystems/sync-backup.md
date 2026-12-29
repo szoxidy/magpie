@@ -537,8 +537,16 @@ the sync up again keeps it.
   another computer reads the window only, and leaves the older files alone.
   One sharing from the same computer takes them away again, and this one puts
   them back at its next share.
-- **More days put only what the server lacks** (`putOlder`): a day listed
-  there is left as it is, unless it doesn't open with the passphrase in use.
+- **Older days recover missing calls** (`putOlder`, #11717). A completed
+  backfill is checked again after upgrade, once per day and on Sync now.
+  An ordinary poll skips the historical ledger. A missing server file or
+  a legacy marker also prompts a check. A readable day is replaced only
+  when the local history adds calls and includes the previous ones.
+  Even a day marked as partly uploaded is read before replacement.
+  When no local rows remain, the next daily check or Sync now can still
+  find recovered calls without repeating a full scan at each poll.
+  Served request ids survive the local retention window. A change of
+  computer name alone does not rewrite the day.
   **Fewer take this computer's own older files away** and nobody else's
   (`removePast`, `TestFewerDaysOfUsageTakeOnlyOwnAway`); the history here
   stays. Settings asks first.

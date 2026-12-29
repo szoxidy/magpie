@@ -2,6 +2,7 @@ package davsync
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -411,8 +412,8 @@ func TestLongerWithoutASyncThanTheWindow(t *testing.T) {
 	if want := []string{dayAt(now, 350), dayAt(now, 150), dayAt(now, 100), dayAt(now, 50), dayAt(now, 0)}; !slices.Equal(k.days(id), want) {
 		t.Fatalf("150 days without a sync: the server has %v, want %v", k.days(id), want)
 	}
-	if got := k.asked(); got != "0 read, 4 written" {
-		t.Fatalf("150 days without a sync: %s, want the days since alone", got)
+	if got := k.asked(); got != "1 read, 4 written" {
+		t.Fatalf("150 days without a sync: %s, want the partial day checked and four days written", got)
 	}
 	b.use(t)
 	roundOf(t, ctx, c, &usageState{}, k)
@@ -576,4 +577,175 @@ func TestGitHubListsPastAThousandFiles(t *testing.T) {
 	if err != nil || len(got) != 1501 || got["b-1499"+usageExt] != f.sha([]byte("sealed 1499")) {
 		t.Fatalf("%d of 1501 files listed, %v", len(got), err)
 	}
+}
+
+// #11717: an older day first shared while its calls read as none (missing
+// altogether, sent partial, or marked "there" from a state reset) is sent
+// again once this computer has its calls, and reaches the other computers,
+// while unchanged older days are left alone.
+func TestOlderDayUpdatedWhenCallsAppear(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.Local)
+	ctx, c, k := olderSetup(t, &now)
+	c.UsageDays = AllUsageDays
+	a, b := newComputer(t), newComputer(t)
+	a.use(t)
+	id, _ := usage.Computer()
+	// Day 150 starts with one call; day 200 has none yet; day 300 is complete.
+	usage.Append(call(now.AddDate(0, 0, -150), "deepseek-chat", 10))
+	usage.Append(call(now.AddDate(0, 0, -300), "deepseek-chat", 3000))
+	u := &usageState{}
+	roundOf(t, ctx, c, u, k)
+	if u.Back == "" {
+		t.Fatal("first share did not complete older days")
+	}
+
+	b.use(t)
+	nu := &usageState{}
+	roundOf(t, ctx, c, nu, k)
+	if got := seenElsewhere(); got != 3010 {
+		t.Fatalf("before recovery: other computer sees %d tokens, want 3010", got)
+	}
+
+	// Simulate #11709 recovery on computer A: calls appear for previously missing
+	// day 200, more calls appear for previously partial day 150, and a legacy
+	// "there" marker on day 300 with stale server content is also repaired.
+	a.use(t)
+	usage.Append(call(now.AddDate(0, 0, -200), "deepseek-chat", 200))
+	usage.Append(call(now.AddDate(0, 0, -150), "deepseek-chat", 40))
+	// Also simulate an older magpie having marked day 300 as "there" while the
+	// server copy held stale empty calls.
+	stale300 := usage.SharedDay{Computer: id, Name: "old", Day: dayAt(now, 300), Calls: []usage.SharedCall{}}
+	plain300, err := json.Marshal(stale300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSealed(ctx, k, id+"-"+dayAt(now, 300)+usageExt, plain300, c.Passphrase); err != nil {
+		t.Fatal(err)
+	}
+	u.Sent[dayAt(now, 300)] = "there"
+
+	k.asked()
+	roundOf(t, ctx, c, u, k)
+	if got := k.asked(); got != "2 read, 3 written" {
+		t.Fatalf("after recovery: %s, want two existing days checked and 3 written", got)
+	}
+
+	// A steady poll must not rebuild the history just to find no work.
+	usage.LogCalls = func(since time.Time) []sessions.Call {
+		if since.Before(now.AddDate(0, 0, -usage.SharedDays)) {
+			t.Errorf("read old sessions again from %v", since)
+		}
+		return nil
+	}
+	roundOf(t, ctx, c, u, k)
+	usage.LogCalls = func(time.Time) []sessions.Call { return nil }
+	if got := k.asked(); got != "0 read, 0 written" {
+		t.Fatalf("steady share after recovery: %s, want 0 read, 0 written", got)
+	}
+
+	// Computer B gets all updated older days.
+	b.use(t)
+	roundOf(t, ctx, c, nu, k)
+	if got := seenElsewhere(); got != 3250 {
+		t.Fatalf("after recovery: other computer sees %d tokens, want 3250", got)
+	}
+}
+
+func TestOlderRepairPreservesHistory(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.Local)
+	ctx, c, k := olderSetup(t, &now)
+	c.UsageDays = 365
+	newComputer(t).use(t)
+	id, _ := usage.Computer()
+	day := dayAt(now, 150)
+	f := id + "-" + day + usageExt
+	when := now.AddDate(0, 0, -150)
+	first := call(when, "deepseek-chat", 10)
+	usage.Append(first)
+	usage.Append(call(when.Add(time.Hour), "deepseek-chat", 20))
+	old := usage.SharedDay{Computer: id, Name: "before rename", Day: day,
+		Calls: []usage.SharedCall{{Record: first}}, Served: []string{"served-once"}}
+	put := func() {
+		b, err := json.Marshal(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeSealed(ctx, k, f, b, c.Passphrase); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put()
+	u := &usageState{Back: dayAt(now, 364), Sent: map[string]string{day: "old-digest"}}
+	roundOf(t, ctx, c, u, k)
+	got, err := readDay(ctx, k, f, c.Passphrase)
+	if err != nil || len(got.Calls) != 2 || !slices.Equal(got.Served, old.Served) {
+		t.Fatalf("repaired day lost calls or deduplication ids: %+v, %v", got, err)
+	}
+	delete(k.items, f)
+	roundOf(t, ctx, c, u, k)
+	if k.items[f] == nil {
+		t.Fatal("the missing day was not restored")
+	}
+	old.Calls[0].Time = when.Add(-time.Hour)
+	put()
+	k.asked()
+	roundOf(t, ctx, c, &usageState{}, k)
+	if got := k.asked(); got != "1 read, 0 written" {
+		t.Fatalf("a local day missing the server's first call: %s", got)
+	}
+}
+
+// A day uploaded in part may still be more complete than the local log
+// after a restore. Its served ids have aged out locally by now.
+func TestOlderPartialDayKeepsServerCalls(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.Local)
+	ctx, c, k := olderSetup(t, &now)
+	c.UsageDays = 365
+	newComputer(t).use(t)
+	id, _ := usage.Computer()
+	day := dayAt(now, 150)
+	f := id + "-" + day + usageExt
+	at := now.AddDate(0, 0, -150)
+	old := call(at, "deepseek-chat", 40)
+	old.Session = "old"
+	b, err := json.Marshal(usage.SharedDay{Computer: id, Day: day, Calls: []usage.SharedCall{{Record: old}}, Served: []string{"rid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSealed(ctx, k, f, b, c.Passphrase); err != nil {
+		t.Fatal(err)
+	}
+	initial := k.items[f]
+	other := call(at, "deepseek-chat", 80)
+	other.Session = "other"
+	usage.Append(other)
+	usage.Append(call(at.Add(time.Minute), "deepseek-chat", 10))
+	u := &usageState{Sent: map[string]string{day: inPart}}
+	roundOf(t, ctx, c, u, k)
+	if !slices.Equal(k.items[f], initial) {
+		t.Fatal("replaced the server's call with a different one at the same time")
+	}
+	usage.Append(old)
+	u.Reviewed = "" // sync now
+	roundOf(t, ctx, c, u, k)
+	got, err := readDay(ctx, k, f, c.Passphrase)
+	if err != nil || len(got.Calls) != 3 || !slices.Equal(got.Served, []string{"rid"}) {
+		t.Fatalf("recovered day: %+v, %v", got, err)
+	}
+}
+
+func TestOlderUnavailableDayDoesNotRebuildEveryPoll(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.Local)
+	ctx, c, k := olderSetup(t, &now)
+	c.UsageDays = AllUsageDays
+	newComputer(t).use(t)
+	u := &usageState{Sent: map[string]string{dayAt(now, 200): "there"}}
+	roundOf(t, ctx, c, u, k)
+	usage.LogCalls = func(since time.Time) []sessions.Call {
+		if since.Before(now.AddDate(0, 0, -usage.SharedDays)) {
+			t.Errorf("repeated historical scan for a missing day: %v", since)
+		}
+		return nil
+	}
+	roundOf(t, ctx, c, u, k)
 }

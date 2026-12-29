@@ -53,8 +53,9 @@ var usageEvery = 15 * time.Minute
 // usageState is what was shared and brought in, kept with the sync's state.
 type usageState struct {
 	At time.Time `json:"at,omitzero"`
-	// Sent are this computer's days put on the server, each hashed as sent,
-	// and namedOn and madeOn
+	// Sent are this computer's days put on the server, hashed as sent
+	// in the window or counted once checked by putOlder, plus
+	// namedOn and madeOn
 	Sent map[string]string `json:"sent,omitempty"`
 	// Got are the other computers' files brought in, each at the version listed
 	Got map[string]string `json:"got,omitempty"`
@@ -86,6 +87,10 @@ type usageState struct {
 	// are on the server (putOlder); "" while none are asked for, or not all
 	// are there yet
 	Back string `json:"back,omitempty"`
+	// Reviewed is the window start at the last completed check for
+	// recovered calls. Before is where a check in progress resumes.
+	Reviewed string `json:"reviewed,omitempty"`
+	Before   string `json:"before,omitempty"`
 }
 
 // namedOn is where Sent has the day the naming of the repositories was last
@@ -186,6 +191,9 @@ func shareUsage(ctx context.Context, c Config, st *state, force bool) {
 	if !ok {
 		return
 	}
+	if force {
+		u.Reviewed = "" // Sync now checks for a recovery today too
+	}
 	u.Error = ""
 	if err := shareWith(ctx, c, u, fs); err != nil {
 		u.Error = err.Error()
@@ -239,7 +247,7 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 		if day := since.Format(time.DateOnly); u.Sent[day] != "" {
 			u.Sent[day] = inPart
 		}
-		u.Back, since = "", first
+		u.Back, u.Before, since = "", "", first
 	}
 	if u.Sent == nil {
 		u.Sent = map[string]string{}
