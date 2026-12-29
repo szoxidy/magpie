@@ -50,3 +50,14 @@ func TestAccountDiscoveryOffOfABrokenFile(t *testing.T) {
 		t.Error("read on beside a setting that can't be read")
 	}
 }
+
+func TestAccountSwitchValues(t *testing.T) {
+	for _, value := range []string{"", "0", " FaLsE ", "falſe", "1"} {
+		t.Setenv("MAGPIE_NO_ACCOUNTS", value)
+		t.Setenv("MAGPIE_NO_KEYCHAIN", value)
+		want := value == "falſe" || value == "1"
+		if KeychainOff() != want || AccountDiscoveryOffIn(&Settings{}) != want {
+			t.Errorf("switch %q: want off=%v", value, want)
+		}
+	}
+}

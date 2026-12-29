@@ -33,13 +33,15 @@ func rooted(p string) bool {
 	return runtime.GOOS == "windows" && (strings.HasPrefix(p, `\`) || strings.HasPrefix(p, "/"))
 }
 
+var envHomeDir = NewEnvVar(homeVar())
+
 // Home is the user's home folder, or an error when its variable is unset,
 // empty or relative. os.UserHomeDir hands back "" there, which
 // filepath.Join turns into a path under the folder magpie was started in,
 // and on Android it falls back to the shared /sdcard.
 func Home() (string, error) {
 	v := homeVar()
-	switch h := os.Getenv(v); {
+	switch h := envHomeDir.Get(); {
 	case h == "":
 		return "", fmt.Errorf("%s is not set: magpie needs the home folder to find its own files and the agents'", v)
 	case !rooted(h):

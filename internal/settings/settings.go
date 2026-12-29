@@ -3113,7 +3113,7 @@ func Shared() Settings { return *Ref() }
 func Ref() *Settings {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
-	b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil })
+	b, err := filememo.Read("settings", Path(), func(b []byte) ([]byte, error) { return b, nil })
 	if err != nil {
 		if os.IsNotExist(err) {
 			return defaultsRef()
@@ -3165,7 +3165,7 @@ func RefChecked() (*Settings, error) {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
 	if !writing {
-		if b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil }); err == nil {
+		if b, err := filememo.Read("settings", Path(), func(b []byte) ([]byte, error) { return b, nil }); err == nil {
 			if s := sharedFor(b); s != nil {
 				return s, nil
 			}
@@ -3184,7 +3184,7 @@ func RefChecked() (*Settings, error) {
 func RefWhole() *Settings {
 	fileMu.RLock()
 	defer fileMu.RUnlock()
-	b, err := filememo.Read("settings", pathNow(), func(b []byte) ([]byte, error) { return b, nil })
+	b, err := filememo.Read("settings", Path(), func(b []byte) ([]byte, error) { return b, nil })
 	if os.IsNotExist(err) {
 		return defaultsRef()
 	}
@@ -3218,7 +3218,7 @@ func Counted() (used, with bool) {
 // caller must not change it.
 func SharedModelIDs() map[string]string {
 	fileMu.RLock()
-	ids, err := filememo.Read("settings-model-ids", pathNow(), func(b []byte) (map[string]string, error) {
+	ids, err := filememo.Read("settings-model-ids", Path(), func(b []byte) (map[string]string, error) {
 		var s struct {
 			ModelIDs map[string]string `json:"modelIDs"`
 		}
@@ -3243,7 +3243,7 @@ func SharedModelIDs() map[string]string {
 // It is shared: the caller must not change it.
 func SharedModelSameAs() map[string]string {
 	fileMu.RLock()
-	same, err := filememo.Read("settings-model-same-as", pathNow(), func(b []byte) (map[string]string, error) {
+	same, err := filememo.Read("settings-model-same-as", Path(), func(b []byte) (map[string]string, error) {
 		var s struct {
 			ModelSameAs map[string]string `json:"modelSameAs"`
 		}
@@ -3259,28 +3259,6 @@ func SharedModelSameAs() map[string]string {
 	}
 	return Shared().ModelSameAs
 }
-
-// pathNow is Path, built again only when what it is built from changed:
-// SharedModelIDs is read several times for each list, and Path's joins
-// were most of what building one allocated.
-func pathNow() string {
-	k := pathFrom{appdir.Portable(), os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HOME"), os.Getenv("USERPROFILE")}
-	if m := lastPath.Load(); m != nil && m.from == k {
-		return m.path
-	}
-	path := Path()
-	lastPath.Store(&pathMemo{k, path})
-	return path
-}
-
-type pathFrom struct{ portable, xdg, home, profile string }
-
-type pathMemo struct {
-	from pathFrom
-	path string
-}
-
-var lastPath atomic.Pointer[pathMemo]
 
 // sharedFor is the shared Settings parse keeps for contents b, nil when it
 // keeps others. The last ones given are found without parsed's lock, which
@@ -3332,7 +3310,7 @@ func loadChecked() (Settings, error) {
 	if writing {
 		through = filememo.ReadNow[[]byte]
 	}
-	path := pathNow()
+	path := Path()
 	b, err := through("settings", path, func(b []byte) ([]byte, error) { return b, nil })
 	if err != nil {
 		if os.IsNotExist(err) {

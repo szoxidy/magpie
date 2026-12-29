@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/gatewaymode"
 	"github.com/yetone/magpie/internal/library"
@@ -162,10 +162,15 @@ var agentsSeen struct {
 	here       bool
 }
 
+var (
+	agentsEnvHome = appdir.NewEnvVar("HOME")
+	agentsEnvPath = appdir.NewEnvVar("PATH")
+)
+
 func agentsHereKept() bool {
 	agentsSeen.Lock()
 	defer agentsSeen.Unlock()
-	home, path := os.Getenv("HOME"), os.Getenv("PATH")
+	home, path := agentsEnvHome.Get(), agentsEnvPath.Get()
 	if agentsSeen.at.IsZero() || agentsSeen.home != home || agentsSeen.path != path || time.Since(agentsSeen.at) > 30*time.Second {
 		agentsSeen.here, agentsSeen.at, agentsSeen.home, agentsSeen.path = agentsHere(), time.Now(), home, path
 	}

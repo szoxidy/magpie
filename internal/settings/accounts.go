@@ -1,10 +1,15 @@
 package settings
 
 import (
-	"os"
 	"strings"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
+)
+
+var (
+	envNoAccounts = appdir.NewEnvVar("MAGPIE_NO_ACCOUNTS")
+	envNoKeychain = appdir.NewEnvVar("MAGPIE_NO_KEYCHAIN")
 )
 
 // AccountDiscoveryOff is whether magpie leaves agents' sign-ins unread
@@ -37,7 +42,7 @@ func AccountDiscoveryOffIn(s *Settings) bool {
 	return noAccountsEnv() || s.NoAccountDiscovery
 }
 
-func noAccountsEnv() bool { return envOn("MAGPIE_NO_ACCOUNTS") }
+func noAccountsEnv() bool { return envOn(envNoAccounts) }
 
 // KeychainOff is whether magpie leaves the system's keychain alone for
 // this process: MAGPIE_NO_KEYCHAIN set to anything but "", "0" or
@@ -50,10 +55,10 @@ func noAccountsEnv() bool { return envOn("MAGPIE_NO_ACCOUNTS") }
 // before; Claude Code's own sign-in in the Keychain reads as unknown, not
 // signed out, so the account it held is neither lapsed nor saved again.
 // Discovery as a whole is AccountDiscoveryOff.
-func KeychainOff() bool { return envOn("MAGPIE_NO_KEYCHAIN") }
+func KeychainOff() bool { return envOn(envNoKeychain) }
 
 // envOn is an on/off variable set on: anything but "", "0" or "false".
-func envOn(name string) bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
-	return v != "" && v != "0" && v != "false"
+func envOn(v *appdir.EnvVar) bool {
+	s := strings.ToLower(strings.TrimSpace(v.Get()))
+	return s != "" && s != "0" && s != "false"
 }

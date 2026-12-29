@@ -22,6 +22,7 @@ func onWindows(t *testing.T) (open func() func(), refused func() int) {
 		in++
 		return func() { mu.Lock(); defer mu.Unlock(); in-- }
 	}
+	prevWindows, prevRename, prevRead, prevInto := windows, rename, readFile, readInto
 	windows = true
 	rename = func(from, to string) error {
 		mu.Lock()
@@ -32,9 +33,8 @@ func onWindows(t *testing.T) (open func() func(), refused func() int) {
 		}
 		return os.Rename(from, to)
 	}
-	was := readInto
 	t.Cleanup(func() {
-		windows, rename, readFile, readInto = false, os.Rename, os.ReadFile, was
+		windows, rename, readFile, readInto = prevWindows, prevRename, prevRead, prevInto
 	})
 	return open, func() int { mu.Lock(); defer mu.Unlock(); return no }
 }

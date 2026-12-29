@@ -272,13 +272,18 @@ func absolute(p string) string {
 	return p
 }
 
+var (
+	envXDGConfig = NewEnvVar("XDG_CONFIG_HOME")
+	envXDGCache  = NewEnvVar("XDG_CACHE_HOME")
+)
+
 // Config is the folder magpie keeps its settings, providers, usage and the
 // rest of its own state in.
 func Config() string {
 	if p := Portable(); p != "" {
 		return p
 	}
-	if x := os.Getenv("XDG_CONFIG_HOME"); rooted(x) {
+	if x := envXDGConfig.Get(); rooted(x) {
 		return Join(x, "magpie")
 	}
 	return Join(Join(mustHome(), ".config"), "magpie")
@@ -310,7 +315,7 @@ func Cache() string {
 	if p := Portable(); p != "" {
 		return Join(p, "cache")
 	}
-	if x := os.Getenv("XDG_CACHE_HOME"); rooted(x) {
+	if x := envXDGCache.Get(); rooted(x) {
 		return Join(x, "magpie")
 	}
 	return Join(Join(mustHome(), ".cache"), "magpie")

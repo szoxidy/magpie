@@ -69,8 +69,9 @@ var (
 	gates   = map[string]*gate{}
 )
 
-// at is the gate of the file at p, and what lets go of it.
-func at(p string) (*gate, func()) {
+// at gives the gate and its key. The caller leaves after unlocking,
+// without allocating a closure on every Windows settings read.
+func at(p string) (*gate, string) {
 	p = filepath.Clean(p)
 	gatesMu.Lock()
 	defer gatesMu.Unlock()
@@ -80,12 +81,14 @@ func at(p string) (*gate, func()) {
 		gates[p] = g
 	}
 	g.users++
-	return g, func() {
-		gatesMu.Lock()
-		defer gatesMu.Unlock()
-		if g.users--; g.users == 0 {
-			delete(gates, p)
-		}
+	return g, p
+}
+
+func (g *gate) leave(key string) {
+	gatesMu.Lock()
+	defer gatesMu.Unlock()
+	if g.users--; g.users == 0 {
+		delete(gates, key)
 	}
 }
 
@@ -94,8 +97,8 @@ func reading(p string, f func() error) error {
 	if !windows {
 		return f()
 	}
-	g, leave := at(p)
-	defer leave()
+	g, key := at(p)
+	defer g.leave(key)
 	g.RLock()
 	defer g.RUnlock()
 	return f()
@@ -106,8 +109,8 @@ func renaming(p string, f func() error) error {
 	if !windows {
 		return f()
 	}
-	g, leave := at(p)
-	defer leave()
+	g, key := at(p)
+	defer g.leave(key)
 	g.Lock()
 	defer g.Unlock()
 	return f()
