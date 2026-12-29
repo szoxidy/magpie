@@ -878,3 +878,22 @@ func TestAntigravityAllModelsFitBeforeLevels(t *testing.T) {
 		t.Fatalf("full: got %d models in %d entries, want 32 in %d", len(full), countEntries(full), AntigravityMenuMax)
 	}
 }
+
+// #11121: when every non-start model is already in paired (2 levels each),
+// remaining slots still go round for 3rd and 4th levels instead of stopping at n=2.
+func TestAntigravityAllFavouredKeepTheirLevels(t *testing.T) {
+	four := []string{"low", "medium", "high", "xhigh"}
+	shown := make([]provider.Entry, 5)
+	for i := range shown {
+		shown[i] = provider.Entry{ID: fmt.Sprintf("p/m%02d", i), Efforts: four}
+	}
+	picks := antigravityFit(shown, "p/m00", []string{"p/m01", "p/m02", "p/m03", "p/m04"})
+	if len(picks) != 5 {
+		t.Fatalf("got %d picks, want 5", len(picks))
+	}
+	for _, p := range picks {
+		if len(p.levels) != 4 {
+			t.Errorf("%s got %d levels (%v), want all 4", shown[p.i].ID, len(p.levels), p.levels)
+		}
+	}
+}
