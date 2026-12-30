@@ -320,3 +320,77 @@ func TestGivenHereLeavesOutHiddenAgents(t *testing.T) {
 		t.Fatalf("a hidden agent is given new skills: %v", got)
 	}
 }
+
+func TestBorrowSubRules(t *testing.T) {
+	sandbox(t)
+	names := []string{"a.md", "more/b.md"}
+	if _, err := Put(&Bundle{
+		Instructions: Instructions{Sets: []InstrSet{{ID: defaultSet, Subs: names}}},
+		Texts:        map[string]string{defaultSet: "[A](a.md) [B](more/b.md)"},
+		Subs:         map[string]map[string]string{defaultSet: {"a.md": "A", "more/b.md": "B"}},
+		MCP:          []*Server{}, Skills: []*CarriedSkill{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Shared()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var remote Bundle
+	if err := json.Unmarshal(data, &remote); err != nil {
+		t.Fatal(err)
+	}
+	sandbox(t)
+	if _, err := SetBorrow("office", true); err != nil {
+		t.Fatal(err)
+	}
+	take := func() *BorrowResult {
+		t.Helper()
+		r, err := Borrow("office", "Office", &remote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	take()
+	sid := setID("office", defaultSet)
+	a, bpath := subPath(sid, names[0]), subPath(sid, names[1])
+	if !slices.Equal(mustLoad(t).instrSet(sid).Subs, names) || readText(a) != "A" || readText(bpath) != "B" {
+		t.Fatalf("borrowed sub-rules: %q, %q", readText(a), readText(bpath))
+	}
+	back, err := Shared()
+	if err != nil || len(back.Subs) != 0 {
+		t.Fatalf("passed on %v: %v", back.Subs, err)
+	}
+	remote.Instructions.Sets[0].Subs = names[:1]
+	remote.Subs[defaultSet] = map[string]string{"a.md": "A2"}
+	if len(take().Updated) != 1 || readText(a) != "A2" || readText(bpath) != "" {
+		t.Fatal("sub-rule changes did not follow the remote")
+	}
+	if _, err := SetBorrow("office", false); err != nil {
+		t.Fatal(err)
+	}
+	if readText(a) != "" || mustLoad(t).hasSet(sid) {
+		t.Fatal("left the unchanged set behind")
+	}
+	if _, err := SetBorrow("office", true); err != nil {
+		t.Fatal(err)
+	}
+	take()
+	if err := writeText(a, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if len(take().Kept) != 1 {
+		t.Fatal("lost local edit")
+	}
+	if _, err := SetBorrow("office", false); err != nil {
+		t.Fatal(err)
+	}
+	if readText(a) != "mine" {
+		t.Fatal("removed edited sub-rule")
+	}
+}

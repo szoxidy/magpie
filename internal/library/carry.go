@@ -904,16 +904,8 @@ func Put(b *Bundle) (*Result, error) {
 				texts[subPath(s.ID, n)] = b.Subs[s.ID][n]
 			}
 		}
-		for _, p := range slices.Sorted(maps.Keys(texts)) {
-			if readText(p) == strings.TrimSpace(texts[p]) {
-				continue
-			}
-			if err := kept.keep("library", p); err != nil {
-				return err
-			}
-			if err := writeText(p, texts[p]); err != nil {
-				return err
-			}
+		if err := kept.writeTexts(texts); err != nil {
+			return err
 		}
 		for id := range subDirs {
 			// a set's folder of sub-rules left empty goes
@@ -1164,4 +1156,19 @@ func Changed() time.Time {
 		return nil
 	})
 	return t
+}
+
+func (kept *backups) writeTexts(texts map[string]string) error {
+	for _, p := range slices.Sorted(maps.Keys(texts)) {
+		if readText(p) == strings.TrimSpace(texts[p]) {
+			continue
+		}
+		if err := kept.keep("library", p); err != nil {
+			return err
+		}
+		if err := writeText(p, texts[p]); err != nil {
+			return err
+		}
+	}
+	return nil
 }

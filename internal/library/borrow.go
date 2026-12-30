@@ -217,12 +217,15 @@ func Shared() (*Bundle, error) {
 		return nil, err
 	}
 	b := &Bundle{NoAgents: none, Instructions: Instructions{Agents: orNone(slices.Sorted(slices.Values(l.Instructions.Agents))), Active: l.firstOn(), Each: true},
-		Texts: map[string]string{}, MCP: []*Server{}, Skills: []*CarriedSkill{}}
+		Texts: map[string]string{}, Subs: map[string]map[string]string{}, MCP: []*Server{}, Skills: []*CarriedSkill{}}
 	for _, s := range l.Instructions.Sets {
 		if strings.HasPrefix(s.ID, borrowedPrefix) { // taken from a magpie: not passed on
 			continue
 		}
 		s.File = ""
+		if len(s.Subs) > 0 {
+			b.Subs[s.ID] = l.subTexts(s)
+		}
 		b.Instructions.Sets = append(b.Instructions.Sets, s)
 	}
 	for _, s := range l.sets() {
@@ -343,7 +346,9 @@ func SetBorrow(id string, on bool) (*Result, error) {
 	}
 	return change(func(l *Library) error {
 		l.BorrowOn = slices.DeleteFunc(l.BorrowOn, func(x string) bool { return x == id })
-		l.dropBorrowed(id, &Bundle{})
+		if err := l.dropBorrowed(id, &Bundle{}); err != nil {
+			return err
+		}
 		delete(l.Borrowed, id)
 		return nil
 	})
@@ -351,10 +356,10 @@ func SetBorrow(id string, on bool) (*Result, error) {
 
 // dropBorrowed takes out what was taken from id that b no longer has and
 // the user hasn't changed.
-func (l *Library) dropBorrowed(id string, b *Bundle) {
+func (l *Library) dropBorrowed(id string, b *Bundle) error {
 	got := l.Borrowed[id]
 	if got == nil {
-		return
+		return nil
 	}
 	have := map[string]bool{}
 	for _, s := range b.Skills {
@@ -385,35 +390,57 @@ func (l *Library) dropBorrowed(id string, b *Bundle) {
 		if haveSet[sid] {
 			continue
 		}
-		if l.hasSet(sid) && sum(l.setName(sid), setText(l.textPath(sid))) == got.Sets[sid] {
+		if cur := l.instrSet(sid); cur != nil && l.borrowedSum(*cur) == got.Sets[sid] {
 			// the only set on gone, the default one is on, as it was
 			// before each set had a switch
-			if s := l.instrSet(sid); s.On && len(l.onSets()) == 1 {
+			if cur.On && len(l.onSets()) == 1 {
 				l.setFor(defaultSet).On = true
 			}
 			if l.kept == nil {
 				l.kept = newBackups()
 			}
-			if p := setPath(sid); readText(p) != "" {
-				l.kept.keep("library", p)
+			if err := l.writeBorrowed(sid, cur, "", nil, nil); err != nil {
+				return err
 			}
-			writeText(setPath(sid), "")
 			l.Instructions.Sets = slices.DeleteFunc(l.Instructions.Sets, func(s InstrSet) bool { return s.ID == sid })
 		}
 		delete(got.Sets, sid)
 	}
+	return nil
 }
 
-func (l *Library) setName(id string) string {
-	if s := l.instrSet(id); s != nil {
-		return s.Name
+func (l *Library) borrowedSum(s InstrSet) string {
+	return setSum(s.Name, setText(l.textPath(s.ID)), s.Subs, l.subTexts(s))
+}
+
+// Keep the original stamp for a set taken before sub-rules travelled.
+func setSum(name, text string, names []string, subs map[string]string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s", name, strings.TrimSpace(text))
+	for _, n := range names {
+		t := strings.TrimSpace(subs[n])
+		fmt.Fprintf(h, "\x00%s\x00%d\x00%s", n, len(t), t)
 	}
-	return ""
+	return hex.EncodeToString(h.Sum(nil)[:12])
 }
 
-func sum(name, text string) string {
-	h := sha256.Sum256([]byte(name + "\x00" + strings.TrimSpace(text)))
-	return hex.EncodeToString(h[:12])
+func (l *Library) writeBorrowed(id string, cur *InstrSet, text string, names []string, subs map[string]string) error {
+	texts := map[string]string{setPath(id): text}
+	if cur != nil {
+		for _, n := range cur.Subs {
+			texts[subPath(id, n)] = ""
+		}
+	}
+	for _, n := range names {
+		texts[subPath(id, n)] = subs[n]
+	}
+	if err := l.kept.writeTexts(texts); err != nil {
+		return err
+	}
+	if cur != nil && len(cur.Subs) > 0 {
+		pruneEmpty(subDir(id))
+	}
+	return nil
 }
 
 func readSum(name string) string {
@@ -463,7 +490,9 @@ func Borrow(id, name string, b *Bundle) (*BorrowResult, error) {
 		if got.Sets == nil {
 			got.Sets = map[string]string{}
 		}
-		l.dropBorrowed(id, b)
+		if err := l.dropBorrowed(id, b); err != nil {
+			return err
+		}
 
 		if err := os.MkdirAll(skillsDir(), 0o755); err != nil {
 			return err
@@ -540,37 +569,39 @@ func Borrow(id, name string, b *Bundle) (*BorrowResult, error) {
 				label += " · " + s.Name
 			}
 			cur := l.instrSet(sid)
+			subs := b.Subs[s.ID]
+			if subs == nil { // older remotes sent names alone
+				s.Subs = nil
+			}
+			want := setSum(label, text, s.Subs, subs)
 			switch {
 			case cur == nil && got.Sets[sid] != "":
 				// taken before and taken out by the user since: not again,
 				// until BringBack
 				continue
-			case cur != nil && (got.Sets[sid] == "" || sum(cur.Name, setText(l.textPath(sid))) != got.Sets[sid]):
+			case cur != nil && (got.Sets[sid] == "" || l.borrowedSum(*cur) != got.Sets[sid]):
 				delete(got.Sets, sid)
 				out.Kept = append(out.Kept, "set:"+sid)
 				continue
-			case cur != nil && got.Sets[sid] == sum(label, text):
+			case cur != nil && got.Sets[sid] == want:
 				continue
 			}
-			if p := setPath(sid); readText(p) != "" {
-				if err := l.kept.keep("library", p); err != nil {
-					return err
-				}
-			}
-			if err := writeText(setPath(sid), text); err != nil {
+			if err := l.writeBorrowed(sid, cur, text, s.Subs, subs); err != nil {
 				return err
 			}
 			if cur == nil {
-				l.Instructions.Sets = append(l.Instructions.Sets, InstrSet{ID: sid, Name: label})
+				l.Instructions.Sets = append(l.Instructions.Sets, InstrSet{ID: sid, Name: label, Subs: slices.Clone(s.Subs)})
 				out.Added = append(out.Added, "set:"+sid)
 				if first == "" {
 					first = sid
 				}
 			} else {
 				cur.Name = label
+				cur.Subs = slices.Clone(s.Subs)
+				cur.SubLocked = slices.DeleteFunc(cur.SubLocked, func(n string) bool { return !slices.Contains(s.Subs, n) })
 				out.Updated = append(out.Updated, "set:"+sid)
 			}
-			got.Sets[sid] = sum(label, text)
+			got.Sets[sid] = want
 		}
 		// the agents read nothing yet: the first set taken is what they read
 		if first != "" && !l.onText() {
