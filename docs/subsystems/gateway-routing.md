@@ -5845,7 +5845,9 @@ turn, and every later turn too, the screenshot being in the history.
 A 400, 415 or 422 whose words say a tool's output takes text alone
 (`toolImageRefused`: those words, OpenCode Go's Gemini "Requests ending
 with a model turn are not supported" (#5820) and its validator's
-"input/N/output: must be string" (#9361)), on a try whose body held a
+"input/N/output: must be string" (#9361), or a Responses provider saying
+`function_call_output` or `custom_tool_call_output` "only supports text
+content parts" (#11953)), on a try whose body held a
 tool's image (`hasToolImage`), marks the provider's model for the
 server's run (`refuseToolImages`, `Server.toolBlind`), and the same
 candidate is asked again at once (`failToolImages`, "toolimages" on the

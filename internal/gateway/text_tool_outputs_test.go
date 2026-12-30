@@ -21,6 +21,8 @@ import (
 // request id tc-caf162f66f374fd68d4e25d6c12e317e)".
 const textToolOutputsRefusal = `{"error":{"message":"Only text tool outputs are supported","type":"invalid_request_error","code":"unsupported_input_content"}}`
 
+const textPartsRefusal = `{"message":"<provider>: function_call_output only supports text content parts; got part type 'input_image' (HTTP 400)","type":"BadRequestError","param":"input","code":400}`
+
 // textToolsUp is a vendor whose model sees an image a user gives it but
 // takes a tool's output as text alone: a request with an image in a tool
 // output, in the shape of the API asked (Responses, Chat or Anthropic), is
@@ -262,6 +264,8 @@ func TestTextToolOutputsRefusalWords(t *testing.T) {
 	// Gemini model behind OpenCode Go's Responses API (#5820), and OpenCode
 	// Go's validator on a lone image in an output (#9361)
 	for _, said := range []string{
+		textPartsRefusal,
+		`{"message":"custom_tool_call_output only supports text content parts"}`,
 		`{"error":{"message":"Upstream request failed: [400]\nRequests ending with a model turn are not supported.","type":"invalid_request_error"}}`,
 		`{"type":"error","error":{"type":"validation_error","message":"Validation failed: input/60/output: must be string; input/60/output: must be array; input/60/output: must match a schema in anyOf"}}`,
 	} {
@@ -400,6 +404,7 @@ func TestToolImageRefusedInOtherWords(t *testing.T) {
 		name, said string
 		in         provider.Protocol
 	}{
+		{"text-parts", textPartsRefusal, provider.Responses},
 		{"model-turn", `{"error":{"message":"Upstream request failed: [400]\nRequests ending with a model turn are not supported.","type":"invalid_request_error"}}`, provider.Responses},
 		{"must-be-string", `{"type":"error","error":{"type":"validation_error","message":"Validation failed: input/2/output: must be string; input/2/output: must be array; input/2/output: must match a schema in anyOf"}}`, provider.Anthropic},
 	} {
@@ -422,8 +427,13 @@ func TestToolImageRefusedInOtherWords(t *testing.T) {
 				t.Fatalf("%d %s", rec.Code, rec.Body.String())
 			}
 			got := up.sent()
-			if last := got[len(got)-1]; toolOutputImage(last) || !userTurnImage(last) {
-				t.Fatalf("not sent the image in a user turn: %q", got)
+			if len(got) != 2 || !toolOutputImage(got[0]) || toolOutputImage(got[1]) || !userTurnImage(got[1]) {
+				t.Fatalf("want one refusal then the image in a user turn: %q", got)
+			}
+			rec = blindAsk(s, ask.path, ask.body)
+			got = up.sent()
+			if rec.Code != 200 || len(got) != 3 || toolOutputImage(got[2]) || !userTurnImage(got[2]) {
+				t.Fatalf("second turn: %d, sent %q", rec.Code, got)
 			}
 		})
 	}
