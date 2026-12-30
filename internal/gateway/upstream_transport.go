@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/netproxy"
 )
 
@@ -322,7 +323,7 @@ func (t regionFresh) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil || res.StatusCode < 400 || res.Body == nil || res.Body == http.NoBody {
 		return res, err
 	}
-	res.Body = &regionWatch{ReadCloser: res.Body, t: t}
+	res.Body = &regionWatch{ReadCloser: res.Body, t: t, status: res.StatusCode}
 	return res, nil
 }
 
@@ -342,10 +343,20 @@ const regionWatchBytes = 8 << 10
 // connections dropped (regionFresh).
 type regionWatch struct {
 	io.ReadCloser
-	t    regionFresh
-	mu   sync.Mutex
-	head []byte
-	done bool
+	t      regionFresh
+	status int
+	mu     sync.Mutex
+	head   []byte
+	done   bool
+}
+
+// A source IP refused before a VPN connects needs a fresh dial too,
+// without the region advice or routing changes of regionRefused.
+var ipBlockedWords = lazyre.New(`(?i)\byour ip address is blocked\b`)
+
+func (b *regionWatch) refused() bool {
+	words := wordsOf(b.head)
+	return regionWords.Match(words) || b.status == http.StatusForbidden && ipBlockedWords.Match(words)
 }
 
 func (b *regionWatch) Read(p []byte) (int, error) {
@@ -355,7 +366,7 @@ func (b *regionWatch) Read(p []byte) (int, error) {
 	if room := regionWatchBytes - len(b.head); room > 0 && n > 0 {
 		b.head = append(b.head, p[:min(n, room)]...)
 	}
-	if err == io.EOF && !b.done && regionWords.Match(wordsOf(b.head)) {
+	if err == io.EOF && !b.done && b.refused() {
 		// HTTP/1.1 puts the connection back as the body ends, before any
 		// Close: the next request through the transport finds it gone
 		b.t.pending.Store(true)
@@ -366,7 +377,7 @@ func (b *regionWatch) Read(p []byte) (int, error) {
 func (b *regionWatch) Close() error {
 	err := b.ReadCloser.Close()
 	b.mu.Lock()
-	refused := !b.done && regionWords.Match(wordsOf(b.head))
+	refused := !b.done && b.refused()
 	b.done = true
 	b.mu.Unlock()
 	if refused {

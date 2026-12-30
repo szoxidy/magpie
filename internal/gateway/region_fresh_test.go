@@ -32,7 +32,7 @@ type edgeVendor struct {
 	refuse string
 }
 
-func newEdgeVendor(t *testing.T, h2 bool, refuse string) *edgeVendor {
+func newEdgeVendor(t *testing.T, h2 bool, status int, refuse string) *edgeVendor {
 	v := &edgeVendor{refuse: refuse}
 	v.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -55,7 +55,7 @@ func newEdgeVendor(t *testing.T, h2 bool, refuse string) *edgeVendor {
 		v.mu.Unlock()
 		if bad {
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
+			w.WriteHeader(status)
 			io.WriteString(w, v.refuse)
 			return
 		}
@@ -92,14 +92,17 @@ func TestRegionRefusalDropsItsConnection(t *testing.T) {
 	for _, h2 := range []bool{true, false} {
 		for _, tc := range []struct {
 			name, refuse string
+			status       int
 			fresh        bool
 		}{
-			{"region", googleRegion400, true},
-			{"other 400", `{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}`, false},
+			{"region", googleRegion400, 400, true},
+			{"IP block", `{"error":{"message":"Your IP address is blocked."}}`, 403, true},
+			{"other 403", `{"error":{"message":"Your account is blocked."}}`, 403, false},
+			{"other 400", `{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}`, 400, false},
 		} {
 			t.Run(fmt.Sprintf("h2=%v/%s", h2, tc.name), func(t *testing.T) {
 				fresh(t)
-				v := newEdgeVendor(t, h2, tc.refuse)
+				v := newEdgeVendor(t, h2, tc.status, tc.refuse)
 				trustVendor(t, v.srv)
 				s := New()
 				u := "https://" + v.srv.Listener.Addr().String() + "/v1internal:streamGenerateContent"
@@ -119,7 +122,7 @@ func TestRegionRefusalDropsItsConnection(t *testing.T) {
 					}
 					return res.StatusCode, string(b)
 				}
-				if code, body := ask(); code != 400 {
+				if code, body := ask(); code != tc.status {
 					t.Fatalf("first request: %d %s", code, body)
 				}
 				code, body := ask()
@@ -135,7 +138,7 @@ func TestRegionRefusalDropsItsConnection(t *testing.T) {
 						t.Fatalf("the new connection: %d %s", code, body)
 					}
 				} else if conns[1] != conns[0] {
-					t.Fatalf("a plain 400 dropped its connection: %v", conns)
+					t.Fatalf("a plain error dropped its connection: %v", conns)
 				}
 			})
 		}
@@ -172,7 +175,7 @@ func antigravityOnEdge(t *testing.T, users []string, v *edgeVendor) *Server {
 // on a new connection and answers, and the account refused rests not.
 func TestAntigravityRegionRefusalAsksTheNextOnANewConnection(t *testing.T) {
 	t.Cleanup(provider.AntigravityBuiltinForTest()) // the retired built-in route
-	v := newEdgeVendor(t, true, googleRegion400)
+	v := newEdgeVendor(t, true, 400, googleRegion400)
 	s := antigravityOnEdge(t, []string{"u1@example.com", "u2@example.com"}, v)
 	code, out := turnOn(t, s, directTurn("You are a helpful assistant.", false))
 	conns, who := v.asked()
@@ -206,7 +209,7 @@ func TestAntigravityRegionRefusalAsksTheLastAgain(t *testing.T) {
 	pause := retryPause
 	retryPause = time.Millisecond
 	t.Cleanup(func() { retryPause = pause })
-	v := newEdgeVendor(t, true, googleRegion400)
+	v := newEdgeVendor(t, true, 400, googleRegion400)
 	s := antigravityOnEdge(t, []string{"u@example.com"}, v)
 	code, out := turnOn(t, s, directTurn("You are a helpful assistant.", false))
 	conns, who := v.asked()
