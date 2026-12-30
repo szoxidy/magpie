@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -397,6 +399,45 @@ func TestCodexSideCallsOffChatGPTStayOnTheConversationsGroup(t *testing.T) {
 		}
 		if r := lastRoute(s); r.Moved != nil {
 			t.Errorf("%s: trace moved %+v", tc.kind, r.Moved)
+		}
+	}
+}
+
+// Codex Desktop's default memory jobs must not pin a conversation's
+// group to an unticked model or a provider in 403 backoff (#11877).
+func TestCodexMemoryKeepsAutoGroupFailover(t *testing.T) {
+	codexSubagentSetup(t)
+	const lead = "gemini-4-neon"
+	a := sideRelayOf(t, "a", lead, "gpt-6-luna")
+	b := sideRelayOf(t, "b", lead)
+	p, err := provider.Find("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("a", p.Responses, []catalog.Model{{ID: lead}, {ID: "gpt-6-luna"}, {ID: "gpt-6.1-terra"}}); err != nil {
+		t.Fatal(err)
+	}
+	group, ok := provider.GroupFor(lead)
+	if !ok {
+		t.Fatal("missing automatic group")
+	}
+	if _, off := untickedOff("a/gpt-6.1-terra"); !off {
+		t.Fatal("terra should be unticked")
+	}
+	was := CodexSideSet
+	CodexSideSet = func(string) bool { return false }
+	t.Cleanup(func() { CodexSideSet = was })
+	s := New()
+	if rec := codexSubTurn(s, group, "lead-1", "", leadAsk); rec.Code != 200 {
+		t.Fatalf("lead: %d %s", rec.Code, rec.Body)
+	}
+	a.asked()
+	b.asked()
+	restMembersAs(t, s, strings.TrimPrefix(group, "group/"), Rest{Why: failOther, Status: 403, By: "backoff"}, map[string]time.Time{"a": time.Now().Add(time.Minute)})
+	for _, model := range []string{"gpt-6.1-terra", "gpt-6-luna"} {
+		rec := codexAsks(s, model, "memory_consolidation", leadAsk)
+		if gotA, gotB := a.asked(), b.asked(); rec.Code != 200 || len(gotA) != 0 || !slices.Equal(gotB, []string{lead}) {
+			t.Errorf("%s: status %d, a %v, b %v, route %s", model, rec.Code, gotA, gotB, lastRoute(s).Model)
 		}
 	}
 }

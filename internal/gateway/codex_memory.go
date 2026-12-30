@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"cmp"
 	"log"
 	"net/http"
 	"strings"
@@ -214,8 +213,8 @@ func namedByUser(came, asked string) bool {
 // switched off or held from the caller's key, and the call goes on to.
 //
 // A conversation on a group has the providers of the group's members, in
-// their order: the first that serves the model asked for, one out of its
-// limit after the others. Only the first member was looked at before, so a
+// their order: the first with the model ticked and a candidate ready.
+// Only the first member was looked at before, so a
 // group whose first provider lacks Codex's small model had every memory
 // call on the conversation's own.
 //
@@ -226,8 +225,8 @@ func (s *Server) codexMemoryOn(r *http.Request, to, asked, why string) (string, 
 	if asked == "" || strings.Contains(asked, "/") {
 		return to, why
 	}
-	out := ""
-	for _, p := range lanesOf(to) {
+	lanes := lanesOf(to)
+	for _, p := range lanes {
 		if p.ID == "" || !provider.ServesModel(p, asked) {
 			continue
 		}
@@ -235,13 +234,21 @@ func (s *Server) codexMemoryOn(r *http.Request, to, asked, why string) (string, 
 		if on == "" {
 			continue
 		}
-		if !s.compactOut(p, asked, provider.Responses) {
+		if _, off := untickedOff(on); off {
+			continue
+		}
+		if len(lanes) == 1 {
 			return on, ""
 		}
-		out = cmp.Or(out, on)
-	}
-	if out != "" {
-		return out, ""
+		// Pinning a group to a resting provider loses its failover. Check
+		// all keys, including a 403 backoff without a quota message (#11877).
+		cs, pl := s.plan(p, asked, provider.Responses)
+		cs, _ = alikeLeft(cs, pl, time.Now())
+		for i := range cs {
+			if rest, ok := cs[i].resting(); !ok || rest.there {
+				return on, ""
+			}
+		}
 	}
 	if m := codexSmallFor(r, to, asked); m != "" {
 		return m, movedCodexSmall
