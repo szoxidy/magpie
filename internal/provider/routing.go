@@ -1045,6 +1045,35 @@ func (a Allowance) Lapsing(model string, now time.Time) float64 {
 	return best
 }
 
+// BeforeBonus says the only windows near their limit are plan credits
+// with a separate trial or bonus still to spend. A plugin may report
+// Credits only once the plan reaches 100% (#11903).
+func (a Allowance) BeforeBonus(model string, now time.Time) bool {
+	model = strings.ToLower(model)
+	var beside []Limit
+	for _, l := range a {
+		if !l.applies(model) || l.Used < SpentShare || !l.Resets.After(now) {
+			continue
+		}
+		beside = l.pool
+		if l.Used >= 100 || l.Unit != "credits" || l.Amount >= l.Of {
+			return false
+		}
+	}
+	for _, b := range beside {
+		if !b.aside || b.Unit != "credits" || b.Used >= 100 || !b.applies(model) {
+			continue
+		}
+		if b.RunsOut.After(now) && b.RunsOutLeft > 0 {
+			return true
+		}
+		if b.RunsOut.IsZero() && b.Of > b.Amount && b.Span == 0 && b.Resets.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
 // Full is when an account used up for model can take it again: the last
 // reset of its windows that are full, zero when none is or it isn't known.
 func (a Allowance) Full(model string, share float64, now time.Time) time.Time {
@@ -2162,7 +2191,10 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 		}
 		// with its count, so a cap of an amount of its unit holds too
 		al := Limit{Used: w.Used, Span: w.Span, Name: w.Name, Resets: resets(w), aside: true,
-			Amount: w.Amount, Of: w.Limit, Unit: w.Unit, extra: w.Extra, Free: w.Free}.paced(w)
+			Amount: w.Amount, Of: w.Limit, Unit: w.Unit, extra: w.Extra, Free: w.Free, matches: w.matches}.paced(w)
+		if w.RunsOutAt != nil {
+			al.RunsOut, al.RunsOutLeft = *w.RunsOutAt, w.RunsOut
+		}
 		for i := range a {
 			a[i].pool = append(a[i].pool, al)
 		}

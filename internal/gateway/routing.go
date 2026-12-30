@@ -3801,7 +3801,16 @@ func (c *candidate) usedUp(now time.Time) bool {
 	if acct := c.p.Account; acct != nil && acct.UsageAgent() == "codex" && provider.CodexCredits(acct.User) {
 		return false
 	}
-	return !c.full(now).IsZero()
+	if c.full(now).IsZero() {
+		return false
+	}
+	// Let the plan reach the point where the plugin switches to the
+	// bonus. An actual refusal still rests it by full as before.
+	if acct := c.p.Account; acct != nil && strings.HasPrefix(acct.UsageAgent(), "plugin:") {
+		a, _ := c.allowance()
+		return !a.BeforeBonus(c.windowsModel(), now)
+	}
+	return true
 }
 
 // onCredits: c is a Codex account that goes on past its allowance on its

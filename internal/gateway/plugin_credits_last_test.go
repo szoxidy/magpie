@@ -70,7 +70,9 @@ func TestPluginCreditsAfterTheOthers(t *testing.T) {
 		t.Helper()
 		var cs []candidate
 		for _, u := range users {
-			cs = append(cs, acct(u))
+			c := acct(u)
+			c.p.Routing = routing
+			cs = append(cs, c)
 		}
 		p := provider.Provider{ID: "kiro", Routing: routing}
 		out, wg := weigh(p, cs, "claude-sonnet-4.5", provider.Chat)
@@ -90,6 +92,36 @@ func TestPluginCreditsAfterTheOthers(t *testing.T) {
 		got := order(routing, "trial@kiro", "spent@kiro", "plan@kiro", "half@kiro")
 		if i := slices.Index(got, "trial@kiro"); i != 2 || got[3] != "spent@kiro" {
 			t.Fatalf("%q: order %v, want the two with plan credits first, then the trial's, then the spent", routing, got)
+		}
+	}
+	// A trial starts only at 100%. Ranking the last plan credits behind
+	// an account already on its trial kept the plan there forever (#11903).
+	bonus := func(end time.Time) string {
+		return `{"name":"Holiday credits","unit":"credits","limit":10000,"used":0,"aside":true,"runsOut":10000,"runsOutAt":"` + end.UTC().Format(time.RFC3339) + `"}`
+	}
+	for _, used := range []float64{98, 99.87, 99.99} {
+		al["almost"] = usage(month(used, false), bonus(now.Add(60*24*time.Hour)))
+		for _, routing := range []string{"", provider.Rotate, provider.LeastUsed, provider.Pace, provider.Weighted, provider.FreeFirst, provider.Fastest} {
+			got := order(routing, "trial@kiro", "spent@kiro", "almost")
+			if !slices.Equal(got, []string{"almost", "trial@kiro", "spent@kiro"}) {
+				t.Errorf("%q at %v%%: order %v", routing, used, got)
+			}
+		}
+	}
+	al["almost"] = usage(month(99, false), trial(0))
+	if got := order(provider.Rotate, "trial@kiro", "almost"); got[0] != "almost" {
+		t.Errorf("unspent trial without expiry: %v", got)
+	}
+	for _, a := range []provider.Allowance{
+		usage(month(99, false)),
+		usage(month(99, false), trial(100)),
+		usage(month(99, false), bonus(now.Add(-time.Hour))),
+		usage(month(100, false), trial(0)),
+		usage(month(99, false), trial(0), `{"name":"Daily","used":100,"resetsAt":"`+reset+`"}`),
+	} {
+		al["spent"] = a
+		if got := order(provider.Rotate, "spent", "trial@kiro"); got[0] != "trial@kiro" {
+			t.Errorf("spent account before the trial: %v", a)
 		}
 	}
 	// with no plan credits left anywhere the trial is spent first
