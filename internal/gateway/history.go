@@ -609,7 +609,7 @@ func tally(d dayFile, c counted) counted {
 // was one answered under Google's name for the deployment serving its
 // Gemini model (gemini-3.8-flash as gemini-3.8-flash-n) or xAI's for a Grok
 // one (grok-4.7 as grok-4.7-build), usage.ServingName, nor one answered
-// under the name its provider's list gives it (usage.ListedAs). Its
+// under its provider's serving name (servedAs). Its
 // agent is named again as usage.AgentOf names it now, as the ledger's
 // records are: Kimi Code's "kimi-code-cli", kept before AgentOf knew it,
 // is Kimi Code ("kimi") on the Routing page and the Context tab too, its
@@ -621,7 +621,7 @@ func (r *Route) routedAgain() {
 	for i := range r.Tries {
 		if tr := &r.Tries[i]; tr.Swapped && usage.GroupRouted(tr.Model, tr.Served) {
 			tr.Swapped, tr.Routed = false, true
-		} else if tr.Swapped && (usage.SameSpelled(tr.Model, tr.Served) || usage.ServingName(tr.Model, tr.Served) || usage.VendorAlias(tr.Model, tr.Served) || usage.RegionTail(tr.Model, tr.Served) || usage.UncensoredTail(tr.Model, tr.Served) || usage.ListedAs(tr.ID, tr.Model, tr.Served)) {
+		} else if tr.Swapped && (usage.SameSpelled(tr.Model, tr.Served) || usage.ServingName(tr.Model, tr.Served) || usage.VendorAlias(tr.Model, tr.Served) || usage.RegionTail(tr.Model, tr.Served) || usage.UncensoredTail(tr.Model, tr.Served) || servedAs(tr.ID, tr.Model, tr.Served)) {
 			tr.Swapped = false
 		}
 	}

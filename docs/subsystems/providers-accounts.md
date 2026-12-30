@@ -1678,7 +1678,10 @@ and `TestHistoricalWindowHoldsUsesEachWindowsOwnReading`.
   - `ServedStats` (`POST /api/served/stats`, which sends nothing) reads
     the last 7 days of a provider's answered calls by account and model.
     `moved`: at least 2 of the latest 20 calls were moved, and at least
-    half of them. `slower`/`faster`: the account's decode speed is at
+    half of them. For WorkBuddy and WorkBuddy AI, `hy4.1-flash` served as
+    `hy4.1-flash-free` and `hy4.1-flash-paid` served as `hy4.1-flash`
+    count as the requested model in account checks and routing history.
+    The reported name stays visible (#11694). `slower`/`faster`: the account's decode speed is at
     least 1.5x off the median of the other accounts' at the same model
     and service tier, with 10 or more calls on each side. A speed is a
     hint and is said to be one. It finds nothing when every account is

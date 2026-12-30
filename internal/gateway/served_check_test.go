@@ -375,3 +375,34 @@ func TestCheckServedPickedAccountsAndLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestServedStatsWorkBuddyFlash(t *testing.T) {
+	t.Cleanup(usage.ListedForTest(nil))
+	const flash = "hy4.1-flash"
+	for _, tc := range []struct {
+		provider, asked, served string
+		moved                   bool
+	}{
+		{"workbuddy", flash, flash + "-free", false},
+		{"workbuddy-ai", flash + "-paid", flash, false},
+		{"workbuddy", flash + "-paid", flash + "-free", true},
+		{"workbuddy-ai", flash, "hy4.1-pro", true},
+		{"custom", flash, flash + "-free", true},
+	} {
+		var records []usage.Record
+		for range 20 {
+			r := fastRec("account", tc.asked, 60, tc.served)
+			r.Provider = tc.provider
+			records = append(records, r)
+		}
+		a := servedStatsOf(tc.provider, records).Accounts[0]
+		if (a.Verdict == "moved") != tc.moved || !tc.moved && a.Moved != 0 {
+			t.Errorf("%+v: %+v", tc, a)
+		}
+		r := Route{Swapped: true, Served: tc.served, Tries: []Try{{ID: tc.provider, Model: tc.asked, Served: tc.served, Swapped: true}}}
+		r.routedAgain()
+		if r.Swapped != tc.moved || r.Tries[0].Swapped != tc.moved || r.Served != tc.served {
+			t.Errorf("%+v: swap %v served %s", tc, r.Swapped, r.Served)
+		}
+	}
+}

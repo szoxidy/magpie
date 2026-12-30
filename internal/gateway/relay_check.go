@@ -203,10 +203,22 @@ func (s *Server) CheckRelay(ctx context.Context, providerID, model string) Relay
 }
 
 // relayAnother is whether a reply that named served was another model than
-// model on providerID, as the ledger marks a swap: not the same model
+// model on providerID: not the same model
 // spelled another way, nor a name the provider lists it under.
 func relayAnother(providerID, model, served string) bool {
-	return usage.Swapped(model, served) && !usage.SameSpelled(model, served) && !usage.ListedAs(providerID, model, served)
+	return usage.Swapped(model, served) && !usage.SameSpelled(model, served) && !servedAs(providerID, model, served)
+}
+
+// WorkBuddy reports the price tier in the serving name (#11694).
+// Keep both ids for display and only match the two reported directions.
+func servedAs(providerID, model, served string) bool {
+	switch strings.TrimSuffix(providerID, "-plugin") {
+	case "workbuddy", provider.WorkBuddyAIID:
+		if model == "hy4.1-flash" && served == "hy4.1-flash-free" || model == "hy4.1-flash-paid" && served == "hy4.1-flash" {
+			return true
+		}
+	}
+	return usage.ListedAs(providerID, model, served)
 }
 
 // relayCheckTools are the tools a tool call offers.
