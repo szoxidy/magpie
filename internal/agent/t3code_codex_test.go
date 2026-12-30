@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // t3Overrides is the -c overrides in launchArgs, key to raw TOML value.
@@ -271,5 +273,61 @@ func TestT3CodeCodexDisablesOpenAIAuth(t *testing.T) {
 	got := t3Overrides(t, e.Config.LaunchArgs)
 	if v := got["model_providers.magpie.requires_openai_auth"]; v != "false" {
 		t.Fatalf("requires_openai_auth = %q, want bare TOML false; args: %s", v, e.Config.LaunchArgs)
+	}
+}
+
+func TestT3CodexCatalogReviewer(t *testing.T) {
+	for _, tc := range []struct {
+		name, plan, override string
+		want                 bool
+	}{
+		{"paid", "plus", "", true},
+		{"free", "free", "", false},
+		{"signed out", "", "", false},
+		{"session", "pro", settings.CodexAutoReviewSession, false},
+		{"explicit", "plus", "fake/m1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := ""
+			if tc.plan != "" {
+				login := codexChatGPTAuth("me@example.com", "acct-1")
+				claims := `{"email":"me@example.com","https://api.openai.com/auth":{"chatgpt_plan_type":"` + tc.plan + `"}}`
+				login["tokens"].(map[string]any)["id_token"] = "h." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".s"
+				b, _ := json.Marshal(login)
+				auth = string(b)
+			}
+			home, _ := codexHome(t, auth, "")
+			if err := provider.SetCodexAutoReview(tc.override); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(home, "settings.json")
+			if err := t3CodexCatalogPut(path); err != nil {
+				t.Fatal(err)
+			}
+			var list struct {
+				Models []struct {
+					Slug, Visibility string
+					API              bool   `json:"supported_in_api"`
+					Override         string `json:"auto_review_model_override"`
+				}
+			}
+			if err := json.Unmarshal([]byte(readFile(t3CodexCatalog(path))), &list); err != nil {
+				t.Fatal(err)
+			}
+			reviewers := 0
+			for _, m := range list.Models {
+				if m.Slug == provider.CodexAutoReview {
+					reviewers++
+					if m.Visibility != "hide" || !m.API {
+						t.Errorf("reviewer: %+v", m)
+					}
+				} else if tc.want && m.Override != "" {
+					t.Errorf("unexpected override: %+v", m)
+				}
+			}
+			if (reviewers == 1) != tc.want || reviewers > 1 {
+				t.Fatalf("got %d reviewers, want present: %v", reviewers, tc.want)
+			}
+		})
 	}
 }

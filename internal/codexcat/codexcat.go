@@ -695,6 +695,9 @@ func entriesAt(ms []catalog.Model, after int, effort string, audio bool) []any {
 	return entries
 }
 
+// Reviewer is the hidden job Guardian looks up by its bare slug.
+const Reviewer = "codex-auto-review"
+
 // madeEntry is the entry magpie makes for m, at priority, where neither
 // Codex's own cache nor m's vendor gives one: the model as magpie knows it,
 // with every field Codex requires.
@@ -712,6 +715,9 @@ func madeEntry(own map[string]map[string]any, m catalog.Model, priority int, wor
 		ApplyPatch: "freeform", Tools: []string{}, Modalities: inputKinds(m, audio),
 		Tiers: []tier{}, SearchTool: true, ToolMode: officialToolMode(own, m), Parallel: true,
 		AutoReview: autoReview, EffectivePct: effectivePct,
+	}
+	if m.ID == Reviewer {
+		e.Visibility = "hide"
 	}
 	if e.AutoReview == settings.CodexAutoReviewSession {
 		e.AutoReview = m.ID

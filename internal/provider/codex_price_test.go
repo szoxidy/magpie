@@ -122,3 +122,21 @@ func TestAutoReviewFreeOnChatGPTSignIn(t *testing.T) {
 		t.Errorf("auto-review of a signed-out Codex priced %+v", pr)
 	}
 }
+
+func TestCodexReviewAvailableFromHiddenList(t *testing.T) {
+	signIn(t)
+	p, err := Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := codexList{models: []catalog.Model{{ID: "gpt-5.5"}}}
+	list.save(p.Account.User)
+	if CodexReviewAvailable() {
+		t.Fatal("account without the reviewer offered it")
+	}
+	list.hidden = []string{CodexAutoReview}
+	list.save(p.Account.User)
+	if !CodexReviewAvailable() {
+		t.Fatal("hidden reviewer missing")
+	}
+}

@@ -65,6 +65,7 @@ import (
 
 	"github.com/yetone/magpie/internal/agentenv"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
@@ -616,7 +617,13 @@ func t3CodexPut(path, gw string) error {
 // it has Codex's own levels, Ultra and Persistent, as well (#11036).
 func t3CodexCatalogPut(path string) error {
 	cat := t3CodexCatalog(path)
-	b := codexcat.CatalogAt(codexCatalogModels("t3code"), "")
+	ms := codexCatalogModels("t3code")
+	// Guardian cannot refresh a file catalog. Without the hidden reviewer
+	// it spends the conversation model's allowance on approvals (#11942).
+	if codexcat.AutoReviewModel() == "" && provider.CodexReviewAvailable() {
+		ms = append(slices.Clip(ms), catalog.Model{ID: provider.CodexAutoReview, Name: provider.CodexAutoReview})
+	}
+	b := codexcat.CatalogAt(ms, "")
 	if cur, err := os.ReadFile(cat); err == nil && bytes.Equal(cur, b) {
 		return nil
 	}

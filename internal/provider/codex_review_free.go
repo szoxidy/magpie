@@ -1,10 +1,34 @@
 package provider
 
-import "strings"
+import (
+	"slices"
+	"strings"
+
+	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/codexcat"
+)
 
 // CodexAutoReview is the reviewer model of OpenAI's that Codex asks its
 // auto-review of an approval (the guardian) on.
-const CodexAutoReview = "codex-auto-review"
+const CodexAutoReview = codexcat.Reviewer
+
+// CodexReviewAvailable reports whether an active ChatGPT sign-in can
+// review for free. The backend keeps hidden jobs apart from picker models.
+func CodexReviewAvailable() bool {
+	p, ok := find(sharedAll(), "codex")
+	if !ok || !p.On() || p.Account == nil || p.Account.Agent != "codex" || !p.ServesAgent("codex") {
+		return false
+	}
+	for _, a := range p.AccountsOn() {
+		if !ChatGPTReviewFree(CodexAutoReview, a.Account.Plan) {
+			continue
+		}
+		if a.Account.Lists(CodexAutoReview) || slices.Contains(catalog.LiveHidden(accountModels("codex", a.Account.User)), CodexAutoReview) {
+			return true
+		}
+	}
+	return false
+}
 
 // ChatGPTReviewFree says whether a call on model by a ChatGPT account on
 // plan is free, counted in none of its usage windows and charged nothing:
