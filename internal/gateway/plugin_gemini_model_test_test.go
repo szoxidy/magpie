@@ -224,3 +224,131 @@ func TestPluginGeminiCardTestAndThinkingProbe(t *testing.T) {
 		t.Fatalf("missing probe calls: saw38=%v sawHelium=%v got=%+v", saw38, sawHelium, got)
 	}
 }
+
+// #11904: when a plugin model declares @ai-sdk/google in also (not primary),
+// native Gemini streaming and unary requests (including tool calls) must use
+// the plugin's Google route rather than translating to the primary Responses
+// route, while unmatched client protocols still keep the configured primary.
+func TestPluginGeminiUsesGoogleInAlso(t *testing.T) {
+	bun := testenv.Bun(t)
+	fresh(t)
+	t.Setenv("MAGPIE_BUN", bun)
+	t.Cleanup(plugin.Settle)
+
+	type seen struct{ path, body string }
+	var mu sync.Mutex
+	var got []seen
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, seen{r.URL.RequestURI(), string(b)})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch {
+		case strings.Contains(r.URL.Path, ":streamGenerateContent"):
+			if strings.Contains(string(b), "functionDeclarations") {
+				fmt.Fprint(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{"x":1}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3}}`+"\n\n")
+				return
+			}
+			fmt.Fprint(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`+"\n\n")
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			fmt.Fprint(w, "event: response.completed\n"+
+				`data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"from responses"}]}],"usage":{"input_tokens":1,"output_tokens":2}}}`+"\n\n")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+
+	dir := t.TempDir()
+	plug := fmt.Sprintf(`export default async () => ({
+  config: async (cfg) => {
+    cfg.provider = cfg.provider || {}
+    cfg.provider["also-google"] = {
+      name: "Also Google",
+      npm: "@ai-sdk/openai",
+      api: %q,
+      models: {
+        "demo": {
+          id: "demo-model",
+          name: "Demo",
+          provider: { api: %q, npm: "@ai-sdk/openai" },
+          also: ["@ai-sdk/openai-compatible", "@ai-sdk/anthropic", "@ai-sdk/google"],
+          capabilities: { toolcall: true, input: { text: true }, output: { text: true } },
+        },
+        "demo-no-chat": {
+          id: "demo-model",
+          name: "Demo No Chat",
+          provider: { api: %q, npm: "@ai-sdk/openai" },
+          also: ["@ai-sdk/google"],
+        },
+      },
+    }
+  },
+  auth: {
+    provider: "also-google",
+    methods: [{ type: "api", label: "Key" }],
+    loader: async () => ({ baseURL: %q, apiKey: "k" }),
+  },
+})
+`, up.URL+"/v1", up.URL+"/v1", up.URL+"/v1", up.URL+"/v1")
+	plugPath := filepath.Join(dir, "index.mjs")
+	if err := os.WriteFile(plugPath, []byte(plug), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := plugin.Add(ctx, plugPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugin.Providers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugin.APIKey(ctx, "also-google", 0, nil, "k1", plugin.NewAccount); err != nil {
+		t.Fatal(err)
+	}
+
+	h := New().Handler()
+
+	// 1. Streaming Gemini request -> Google route.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/also-google/demo:streamGenerateContent?alt=sse",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"Say OK"}]}]}`))
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stream Gemini: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Unary Gemini request with tool call -> Google route.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1beta/models/also-google/demo:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"call ping"}]}],"tools":[{"functionDeclarations":[{"name":"ping","parameters":{"type":"object","properties":{"x":{"type":"integer"}}}}]}]}`))
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"functionCall"`) {
+		t.Fatalf("unary Gemini tool call: %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. Unmatched Chat client on demo-no-chat still uses primary Responses.
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"also-google/demo-no-chat","stream":false,"messages":[{"role":"user","content":"hi"}]}`))
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("chat fallback: %d %s", rec3.Code, rec3.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("saw %d upstream requests, want 3: %+v", len(got), got)
+	}
+	for i, label := range []string{"stream Gemini", "unary Gemini tool"} {
+		if !strings.HasPrefix(got[i].path, "/v1/models/demo-model:streamGenerateContent") || !strings.Contains(got[i].body, `"contents"`) {
+			t.Errorf("%s went to %s (%s), want /v1/models/demo-model:streamGenerateContent with contents", label, got[i].path, got[i].body)
+		}
+	}
+	if !strings.HasSuffix(got[2].path, "/responses") {
+		t.Errorf("unmatched Chat client went to %s, want primary /responses", got[2].path)
+	}
+}

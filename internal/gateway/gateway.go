@@ -9499,6 +9499,13 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	if ownAPI && slices.Contains(to, from) && !firstElsewhere(&p, model, from) {
 		to = []provider.Protocol{from}
 	}
+	// A plugin declares Google's generateContent API as @ai-sdk/google,
+	// which maps to CodeAssist rather than Gemini (#11904): prefer it for
+	// Gemini clients when listed in also, keeping the primary for other
+	// unmatched protocols.
+	if from == provider.Gemini && p.IsPlugin() && slices.Contains(to, provider.CodeAssist) {
+		to = []provider.Protocol{provider.CodeAssist}
+	}
 	if id := prevLost(r); id != "" {
 		return writePrevNotFound(w, id)
 	}
