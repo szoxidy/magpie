@@ -1261,6 +1261,11 @@ func failureOf(c *candidate, status int, body []byte) string {
 		return failQuota
 	}
 	f := failureWords(status, raw, w)
+	// agy-tui also calls a pool running out insufficient_quota.
+	// The pool notice narrows it to the model unless it names money.
+	if f == failCredit && status == 429 && googleSignIn(c.p) && antigravityPoolQuota.Match(w) && !brokeWords.Match(w) {
+		return failQuota
+	}
 	if f == failOther && unreached(c, status, raw) {
 		// no reply from the account's host: the way there, not the
 		// account (unreached.go)
