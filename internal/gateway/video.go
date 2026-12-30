@@ -928,6 +928,7 @@ func parseVideoID(id string) (providerID, vendorID string, started time.Time, by
 
 // videoState is how the vendor says a video is going.
 type videoState struct {
+	credits  *float64
 	Status   string `json:"status"`
 	Progress int    `json:"progress"`
 	Model    string `json:"model"`
@@ -1172,7 +1173,7 @@ func remoteVideoURL(p provider.Provider, vendorID, suffix string) (string, error
 }
 
 // videoStatus asks the vendor how a video is going.
-func (s *Server) videoStatus(ctx context.Context, p provider.Provider, vendorID string) (videoState, int, error) {
+func (s *Server) videoStatus(ctx context.Context, p provider.Provider, vendorID, id string) (videoState, int, error) {
 	if filmsMiniMax(p) {
 		return s.minimaxVideoStatus(ctx, p, vendorID)
 	}
@@ -1180,7 +1181,11 @@ func (s *Server) videoStatus(ctx context.Context, p provider.Provider, vendorID 
 		return s.dashScopeVideoStatus(ctx, p, vendorID)
 	}
 	if filmsWorkBuddy(p) {
-		return s.wbVideoStatus(ctx, p, vendorID)
+		st, code, err := s.wbVideoStatus(ctx, p, vendorID)
+		if st.credits != nil {
+			usage.FinishVideo(id, *st.credits)
+		}
+		return st, code, err
 	}
 	var st videoState
 	at := grokVideosRoot(p) + "/videos/" + url.PathEscape(vendorID)
@@ -1456,6 +1461,9 @@ func (s *Server) videosCreate(w http.ResponseWriter, r *http.Request) {
 	id := videoID(p, theirs, start)
 	if onKey {
 		id = strings.TrimSuffix(id, "."+signer(p)) + "." + keyMark(p)
+	}
+	if filmsWorkBuddy(p) {
+		usage.StartVideo(id, rec)
 	}
 	keepVideoModel(id, model)
 	writeJSON(w, 200, videoObject(id, p.ID+"/"+model, start, videoState{}, f))
@@ -1783,7 +1791,7 @@ func (s *Server) videosGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, obj)
 		return
 	}
-	st, code, err := s.videoStatus(ctx, p, vendorID)
+	st, code, err := s.videoStatus(ctx, p, vendorID, id)
 	heard.into(w.Header())
 	if err != nil {
 		failed(code, err)
@@ -1838,7 +1846,7 @@ func (s *Server) videosContent(w http.ResponseWriter, r *http.Request) {
 		s.remoteVideoContent(ctx, w, p, vendorID)
 		return
 	}
-	st, code, err := s.videoStatus(ctx, p, vendorID)
+	st, code, err := s.videoStatus(ctx, p, vendorID, id)
 	heard.into(w.Header())
 	if err != nil {
 		writeError(w, provider.Chat, code, err.Error())

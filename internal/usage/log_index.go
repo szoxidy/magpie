@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 	"weak"
+
+	"github.com/yetone/magpie/internal/filememo"
 )
 
 const (
@@ -127,7 +129,90 @@ func readLog(whole bool) (*logSnapshot, *LogFault) {
 	if !sound {
 		s, unread, _ = readLogOnce(whole)
 	}
-	return s, unread
+	return s.withVideoCredits(), unread
+}
+
+type videoCall struct {
+	At, Route int64
+	Credits   *float64 `json:",omitempty"`
+}
+
+type videoPrices struct {
+	first  int64
+	byCall map[[2]int64]float64
+}
+
+func videoPricesOf(b []byte) (*videoPrices, error) {
+	var calls map[string]videoCall
+	if err := json.Unmarshal(b, &calls); err != nil {
+		return nil, err
+	}
+	prices := &videoPrices{byCall: map[[2]int64]float64{}}
+	for _, call := range calls {
+		if call.Credits != nil {
+			prices.byCall[[2]int64{call.At, call.Route}] = *call.Credits
+			if prices.first == 0 || call.At < prices.first {
+				prices.first = call.At
+			}
+		}
+	}
+	return prices, nil
+}
+
+// Keep the log and its disk cache as written. Only a block containing
+// a priced video needs another copy. Reuse the settled blocks on append.
+var videos struct {
+	sync.Mutex
+	prices      *videoPrices
+	log, priced *logSnapshot
+}
+
+func (s *logSnapshot) withVideoCredits() *logSnapshot {
+	prices, err := filememo.ReadNow("video credits", s.path+".videos", videoPricesOf)
+	if err != nil || len(prices.byCall) == 0 {
+		return s
+	}
+	videos.Lock()
+	defer videos.Unlock()
+	same := videos.prices == prices
+	if same && videos.log == s {
+		return videos.priced
+	}
+	next := *s
+	next.blocks = slices.Clone(s.blocks)
+	for i, c := range s.blocks {
+		if c.Latest.UnixNano() < prices.first {
+			continue
+		}
+		if same && i < len(videos.log.blocks) && videos.log.blocks[i] == c {
+			next.blocks[i] = videos.priced.blocks[i]
+			continue
+		}
+		d := c.unpack()
+		if d == nil {
+			continue
+		}
+		var changed *rowChunk
+		for j := range d.Rows {
+			p := &d.Rows[j]
+			if credits, ok := prices.byCall[[2]int64{p.at, p.RouteID}]; ok && p.Flags&rowCredits == 0 && d.row(j).Operation == "generate_content" {
+				if changed == nil {
+					changed = d.writable()
+				}
+				changed.Rows[j].Credits = credits
+				changed.Rows[j].Flags |= rowCredits
+			}
+		}
+		if changed != nil {
+			next.blocks[i] = changed.freeze()
+		}
+	}
+	logIndex.Lock()
+	logIndex.version++
+	next.version = logIndex.version
+	logIndex.Unlock()
+	videos.log, videos.priced, videos.prices = s, &next, prices
+	return &next
 }
 
 // readLogOnce is readLog, sound false when a block it goes on from no

@@ -3558,7 +3558,12 @@ on a model that may, prompt length, a last frame only with the first when
 the spec says so, and no reference images (no wire field for them is
 known). The task answer names no model, so the vendor id is the model and
 task in base64url, as DashScope's; ids carry the account's mark and polls
-go on that account. The account is picked as a drawing's is
+go on that account. On completion, whether asked for status or bytes,
+`data.usage.credit` is joined once to the start's Usage row by its route
+and time. [Video accounting](../../internal/usage/video.go) keeps the
+video id's digest and that link beside the log across restarts. No poll
+makes a second call. See `TestWorkBuddyVideoCredits`.
+The account is picked as a drawing's is
 (`drawingAccounts`). Each video costs the plan's credits, so
 `AutoVideomaker` never picks one, as `AutoDrawer` doesn't. Covered by
 `TestWorkBuddyMakesVideos` and `TestWorkBuddyVideoRefusals`.

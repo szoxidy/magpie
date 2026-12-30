@@ -390,7 +390,10 @@ func (s *Server) wbVideoStatus(ctx context.Context, p provider.Provider, vendorI
 	}
 	var data struct {
 		Status string `json:"status"`
-		Data   []struct {
+		Usage  struct {
+			Credit *float64 `json:"credit"`
+		} `json:"usage"`
+		Data []struct {
 			URL string `json:"url"`
 		} `json:"data"`
 		Message string `json:"message"`
@@ -403,6 +406,7 @@ func (s *Server) wbVideoStatus(ctx context.Context, p provider.Provider, vendorI
 	switch strings.ToLower(data.Status) {
 	case "completed", "succeeded", "success":
 		st.Status = "succeeded"
+		st.credits = data.Usage.Credit
 		if len(data.Data) > 0 {
 			st.Video.URL = data.Data[0].URL
 		}

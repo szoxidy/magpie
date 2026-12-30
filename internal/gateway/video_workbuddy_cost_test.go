@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,5 +91,54 @@ func TestWorkBuddyVideosPriced(t *testing.T) {
 	set := settings.Load()
 	if c, ok := relay.MediaCost(&set, "kling-video-v3", time.Now(), catalog.MediaUse{}); ok {
 		t.Errorf("a relay's kling-video-v3 costs %v", c)
+	}
+}
+
+func TestWorkBuddyVideoCredits(t *testing.T) {
+	for _, suffix := range []string{"", "/content"} {
+		t.Run("finished"+suffix, func(t *testing.T) {
+			video := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("video")) }))
+			defer video.Close()
+			st := wbFilming(nil)
+			answer := st.answer
+			st.answer = func(path string, body map[string]any) string {
+				return strings.ReplaceAll(answer(path, body), "https://cos.example", video.URL)
+			}
+			p := wbSignedIn(t, "workbuddy", st)
+			allowPrivate(t, "127.0.0.1")
+			if err := os.MkdirAll(filepath.Dir(catalog.V2Path()), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(catalog.V2Path(), []byte(wbFilmsV2), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			catalog.Reset()
+			t.Cleanup(catalog.Reset)
+			if _, err := wbImageModelsOf(context.Background(), wbConfigClient, p, true); err != nil {
+				t.Fatal(err)
+			}
+			s := New()
+			code, obj, raw, _ := request(t, s, http.MethodPost, "/v1/videos", "application/json", `{"model":"workbuddy/kling-video-v3","prompt":"a magpie lands"}`)
+			if code != 200 {
+				t.Fatalf("start: %d %s", code, raw)
+			}
+			path := "/v1/videos/" + obj["id"].(string)
+			request(t, s, http.MethodGet, path, "", "")
+			page := usage.QueryPage(usage.All, usage.Filter{}, 0, 10)
+			if page.Total != 1 || page.Sum.Credited != 0 {
+				t.Fatalf("running: %d calls, %d credited", page.Total, page.Sum.Credited)
+			}
+			start := page.Rows[0]
+			for _, tail := range []string{suffix, "", ""} {
+				code, _, raw, _ := request(t, s, http.MethodGet, path+tail, "", "")
+				if code != 200 || tail == "/content" && string(raw) != "video" {
+					t.Fatalf("get %q: %d %s", tail, code, raw)
+				}
+				page = usage.QueryPage(usage.All, usage.Filter{}, 0, 10)
+				if page.Total != 1 || page.Rows[0].RouteID != start.RouteID || page.Rows[0].Credits == nil || *page.Rows[0].Credits != 60 || page.Sum.Credited != 1 || page.Sum.Credits != 60 {
+					t.Fatalf("after GET %q: %d calls, %d credited, %v credits", tail, page.Total, page.Sum.Credited, page.Sum.Credits)
+				}
+			}
+		})
 	}
 }
