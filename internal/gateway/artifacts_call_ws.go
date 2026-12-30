@@ -224,6 +224,11 @@ func callRealtimeTarget(r *http.Request, requested string) *realtimeCallTarget {
 			t.Protocol = callProtoGeminiLive
 			_, why = geminiLiveURL(p)
 		case isRealtimeVoiceModelID(own):
+			// Every page can send text and change settings mid-call.
+			// OpenRouter's Muse takes only audio and one session.update.
+			if isOpenRouter(p) && own == "meta/muse-realtime-voice-1.0" {
+				return nil
+			}
 			t.Protocol = callProtoOpenAIRealtime
 			_, why = realtimeURL(p, own)
 		default:

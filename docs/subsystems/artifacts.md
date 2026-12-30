@@ -2228,7 +2228,12 @@ so in one line, there only.
     or Gemini Live `BidiGenerateContent`; a call with no such model is
     `mode: "pipeline"`. One OpenAI has ended is passed over from its last
     day (`ModelEnded`), but never when the page named it.
-    `TestCallVoicePassesOverAnEndedModel`.
+    `TestCallVoicePassesOverAnEndedModel`. Every page can send typed turns
+    and change settings, so even when named, [OpenRouter's Muse Realtime
+    Voice 1.0](https://openrouter.ai/docs/guides/overview/multimodal/realtime)
+    is passed over. It takes audio alone, no function tools and only one
+    session update. The next eligible voice serves the call, or it starts
+    in typed turns (`TestCallVoiceSkipsMuse`).
   - It dials no provider itself. `callUpstream` opens the session at this
     gateway's own `/v1/realtime`, in process, so a page's voice is
     [a Realtime session](gateway-routing.md#a-realtime-session) like any

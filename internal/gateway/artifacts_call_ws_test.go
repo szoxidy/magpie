@@ -736,6 +736,30 @@ func TestCallVoiceMasked(t *testing.T) {
 	}
 }
 
+func TestCallVoiceSkipsMuse(t *testing.T) {
+	v := callVoiceServe(t, callVoiceOpenAISays)
+	const muse = "meta/muse-realtime-voice-1.0"
+	p := provider.Provider{ID: "or", Name: "OR", Key: "sk-voice", Chat: "https://openrouter.ai/api/v1", Models: []string{muse}}
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetDisabledModels([]string{callVoiceOpenAI, callVoiceGemini}); err != nil {
+		t.Fatal(err)
+	}
+	for _, asked := range []string{"or/" + muse, ""} {
+		if got := v.start(t, map[string]any{"model": asked}); got.Get("mode").String() != "pipeline" {
+			t.Errorf("asked for %q, got %s", asked, got)
+		}
+	}
+	p.Models = append(p.Models, "openai/gpt-realtime")
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.start(t, map[string]any{"model": "or/" + muse}); got.Get("realtimeModel").String() != "or/openai/gpt-realtime" {
+		t.Errorf("with another voice available, got %s", got)
+	}
+}
+
 // A model the user turned off takes no call, asked for by name or not, and
 // neither does one of a provider that is off.
 func TestCallVoiceModelOff(t *testing.T) {
