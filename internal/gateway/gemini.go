@@ -288,6 +288,7 @@ func parseGemini(body []byte) (*Request, error) {
 		if tc := gc.ThinkingConfig; tc != nil {
 			r.Effort = tc.effort()
 			r.Thinking = r.Effort != ""
+			r.geminiLevel = strings.ToLower(strings.TrimSpace(tc.ThinkingLevel))
 			r.hideThoughts = !tc.IncludeThoughts
 		}
 		// the size and shape of the image asked for, which only an

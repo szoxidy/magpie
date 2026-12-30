@@ -1078,6 +1078,10 @@ func thinkingConfig(r *Request, model string, claude bool, at string) map[string
 		}
 	}
 	tc := map[string]any{"includeThoughts": true}
+	if r.keepGeminiLevel != "" {
+		tc["thinkingLevel"] = r.keepGeminiLevel
+		return tc
+	}
 	if gen := geminiGeneration(m); gen >= 3 || strings.HasPrefix(m, "gemini-pro-agent") {
 		effort := r.Effort
 		if at != "" {

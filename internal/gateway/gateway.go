@@ -12794,7 +12794,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		// the user said it takes no reasoning ask: built with none, not
 		// even reasoning turned off (yuexian7 on Discord)
 		r := *req
-		r.Effort, r.ThinkOff, r.Thinking, r.OutputEffort, req = "", false, false, "", &r
+		r.Effort, r.ThinkOff, r.Thinking, r.OutputEffort, r.geminiLevel, req = "", false, false, "", "", &r
 	}
 	if req.Effort != "" {
 		if e := fitFor(p, model, req.Effort); e != req.Effort {
@@ -13166,6 +13166,10 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			// known: on Antigravity that is the variant the effort picked,
 			// not the model magpie knows. It is built from what goes
 			// (sent), the billing line left out as for buildFor
+			if lvl := s.pluginGeminiLevel(p, to, model, sent); lvl != "" {
+				r := *sent
+				r.keepGeminiLevel, sent = lvl, &r
+			}
 			body = codeAssistBody(p, sent, model, wires)
 		} else if wire != model {
 			// the vendor's own name for the model goes in the model field
@@ -13182,11 +13186,13 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			path = "/beta" + path
 		}
 		fctx := ctx
-		if p.IsPlugin() && req.Effort != "" {
+		if p.IsPlugin() {
 			// the effort picked, which a plugin's model with variants is
 			// told in X-Magpie-Effort: the body says only what Gemini's
 			// thinkingConfig can, and loses minimal and xhigh
-			fctx = provider.WithEffort(ctx, req.Effort)
+			if e := cmp.Or(sent.keepGeminiLevel, req.Effort); e != "" {
+				fctx = provider.WithEffort(ctx, e)
+			}
 		}
 		if p.IsPlugin() && to == provider.CodeAssist && !p.AsksWhole() && streamsGeminiArgs(sent, model) {
 			// the client asked for its call arguments in pieces (#9072):
@@ -13580,6 +13586,34 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		}
 		to, beforeOff = next[0], nil
 	}
+}
+
+// pluginGeminiLevel is the explicit thinkingLevel a native Gemini client
+// asked for when p is a Google plugin whose model declares that level
+// (including vendor aliases without a Gemini generation number, #11918).
+// Known Gemini < 3 generations keep their budget fallback.
+func (s *Server) pluginGeminiLevel(p provider.Provider, to provider.Protocol, model string, r *Request) string {
+	if !p.IsPlugin() || r.geminiLevel == "" {
+		return ""
+	}
+	if m := geminiVersion.FindStringSubmatch(strings.ToLower(model)); m != nil {
+		if n, _ := strconv.Atoi(m[1]); n < 3 {
+			return ""
+		}
+	}
+	lvl := r.geminiLevel
+	if offEffort(lvl) && !s.fits(p.ID, offRefused(model), to) {
+		return ""
+	}
+	if e := s.fitTaken(p, model, lvl); e != "" {
+		lvl = e
+	}
+	for _, l := range p.Efforts(model) {
+		if strings.EqualFold(l, lvl) {
+			return lvl
+		}
+	}
+	return ""
 }
 
 // toolsWithoutEffort is a chat completions endpoint refusing function tools

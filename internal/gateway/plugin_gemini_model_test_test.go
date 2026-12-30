@@ -224,3 +224,147 @@ func TestPluginGeminiCardTestAndThinkingProbe(t *testing.T) {
 		t.Fatalf("missing probe calls: saw38=%v sawHelium=%v got=%+v", saw38, sawHelium, got)
 	}
 }
+
+// #11918: a native Gemini client sending an explicit thinkingLevel (including
+// MINIMAL vs LOW) to an @ai-sdk/google plugin model exposed under a vendor
+// alias that declares those effort variants must preserve each distinct
+// thinkingLevel at the plugin fetch boundary, while budget-only models keep
+// the thinkingBudget fallback.
+func TestPluginGeminiPreservesDeclaredThinkingLevelForAlias(t *testing.T) {
+	bun := testenv.Bun(t)
+	fresh(t)
+	t.Setenv("MAGPIE_BUN", bun)
+	t.Cleanup(plugin.Settle)
+
+	type seen struct {
+		path   string
+		effort string
+		body   string
+	}
+	var mu sync.Mutex
+	var got []seen
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, seen{r.URL.RequestURI(), r.Header.Get("X-Seen-Effort"), string(b)})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"pong"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`+"\n\n")
+	}))
+	defer up.Close()
+
+	dir := t.TempDir()
+	plug := fmt.Sprintf(`export default async () => ({
+  config: async (cfg) => {
+    cfg.provider = cfg.provider || {}
+    cfg.provider["alias-google"] = {
+      name: "Alias Google",
+      npm: "@ai-sdk/google",
+      api: %q,
+      models: {
+        "vendor-gm-helium": {
+          id: "vendor-gm-helium",
+          name: "Vendor GM Helium",
+          provider: { api: %q, npm: "@ai-sdk/google" },
+          reasoning: true,
+          variants: Object.fromEntries(["minimal", "low", "medium", "high", "xhigh"].map((l) => [l, { reasoning_effort: l }])),
+        },
+        "vendor-budget-only": {
+          id: "vendor-budget-only",
+          name: "Vendor Budget Only",
+          provider: { api: %q, npm: "@ai-sdk/google" },
+          reasoning: true,
+        },
+        "gemini-2.5-pro": {
+          id: "gemini-2.5-pro",
+          name: "Gemini 2.5 Pro",
+          provider: { api: %q, npm: "@ai-sdk/google" },
+          reasoning: true,
+          variants: { low: {}, medium: {}, high: {} },
+        },
+      },
+    }
+  },
+  auth: {
+    provider: "alias-google",
+    methods: [{ type: "api", label: "Key" }],
+    loader: async () => ({
+      baseURL: %q,
+      apiKey: "k",
+      fetch: async (input, init) => {
+        const h = new Headers(init?.headers)
+        const eff = h.get("x-magpie-effort")
+        if (eff) h.set("x-seen-effort", eff)
+        return fetch(input, { ...init, headers: h })
+      },
+    }),
+  },
+})
+`, up.URL+"/v1beta", up.URL+"/v1beta", up.URL+"/v1beta", up.URL+"/v1beta", up.URL+"/v1beta")
+	plugPath := filepath.Join(dir, "index.mjs")
+	if err := os.WriteFile(plugPath, []byte(plug), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := plugin.Add(ctx, plugPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugin.Providers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugin.APIKey(ctx, "alias-google", 0, nil, "k1", plugin.NewAccount); err != nil {
+		t.Fatal(err)
+	}
+
+	h := New().Handler()
+	ask := func(model, level string) seen {
+		t.Helper()
+		mu.Lock()
+		before := len(got)
+		mu.Unlock()
+		rec := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"ping"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":%q}}}`, level)
+		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/alias-google/"+model+":streamGenerateContent?alt=sse", strings.NewReader(body))
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", model, level, rec.Code, rec.Body.String())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != before+1 {
+			t.Fatalf("%s %s: saw %d calls, want %d", model, level, len(got), before+1)
+		}
+		return got[len(got)-1]
+	}
+
+	for _, tc := range []struct{ sent, want string }{
+		{"MINIMAL", "minimal"},
+		{"LOW", "low"},
+		{"MEDIUM", "medium"},
+		{"HIGH", "high"},
+		{"XHIGH", "xhigh"},
+	} {
+		s := ask("vendor-gm-helium", tc.sent)
+		gotTC := gjson.Get(s.body, "generationConfig.thinkingConfig")
+		if gotTC.Get("thinkingLevel").String() != tc.want || gotTC.Get("thinkingBudget").Exists() {
+			t.Errorf("vendor-gm-helium %s: thinkingConfig=%s, want thinkingLevel=%q without thinkingBudget", tc.sent, gotTC.Raw, tc.want)
+		}
+		if s.effort != tc.want {
+			t.Errorf("vendor-gm-helium %s: X-Magpie-Effort=%q, want %q", tc.sent, s.effort, tc.want)
+		}
+	}
+
+	// Budget-only alias (no declared variants) keeps the thinkingBudget fallback.
+	budgetOnly := ask("vendor-budget-only", "LOW")
+	if gotTC := gjson.Get(budgetOnly.body, "generationConfig.thinkingConfig"); gotTC.Get("thinkingLevel").Exists() || gotTC.Get("thinkingBudget").Int() != 4096 {
+		t.Errorf("vendor-budget-only LOW: thinkingConfig=%s, want thinkingBudget=4096 and no thinkingLevel", gotTC.Raw)
+	}
+
+	// Known Gemini 2.5 budget-only generation keeps thinkingBudget even when variants are listed.
+	gem25 := ask("gemini-2.5-pro", "LOW")
+	if gotTC := gjson.Get(gem25.body, "generationConfig.thinkingConfig"); gotTC.Get("thinkingLevel").Exists() || gotTC.Get("thinkingBudget").Int() != 4096 {
+		t.Errorf("gemini-2.5-pro LOW: thinkingConfig=%s, want thinkingBudget=4096 and no thinkingLevel", gotTC.Raw)
+	}
+}

@@ -499,6 +499,12 @@ type Request struct {
 	Stream     bool
 	Effort     string // low | medium | high | xhigh | max, when the client asked
 	Thinking   bool   // the client asked for visible reasoning
+	// geminiLevel is the explicit thinkingLevel a native Gemini client
+	// named (lowercased); keepGeminiLevel is set per attempt when a Google
+	// plugin model declares that level so vendor aliases and minimal do not
+	// collapse to low or a budget (#11918).
+	geminiLevel     string
+	keepGeminiLevel string
 	// ThinkOff is the client turning reasoning off: effort "none" (which
 	// Effort reads as low, for vendors with no way to turn it off) or an
 	// Anthropic request with thinking disabled.
