@@ -7275,8 +7275,11 @@ gaubeebangeel on X: a Qwen Token Plan's realtime voice). A request without
 the upgrade is answered 426. The model is resolved as a chat's (`idOff`,
 `modelOff`, a key's models and accounts, `onKeys`, `probeOne`); a bare id
 no provider lists goes to the one DashScope provider turned on
-(`resolveRealtimeModel`), and a routing group is a 400, since a session
-goes to one model. The session opens at the provider's realtime address
+(`resolveRealtimeModel`), and a routing group needs one ready direct
+Realtime member. The socket stays on that model. Group key bindings,
+account restrictions, spent limits, pause rules and masking still apply.
+Access to the group alone gives no direct access to its member
+(#11677, `TestRealtimeSingleMemberGroup`). The session opens at the provider's realtime address
 (`realtimeURL`): a DashScope base (`…/compatible-mode/v1`, Qwen's,
 Bailian's and both Token Plans') at `/api-ws/v1/realtime` on the same host,
 as Alibaba gives the Token Plan's `qwen-audio-3.0-realtime-plus`

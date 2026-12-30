@@ -659,3 +659,77 @@ func TestRealtimeHoldsKeySlot(t *testing.T) {
 	second.Close(websocket.StatusNormalClosure, "")
 	rtClosed(t, u)
 }
+
+func TestRealtimeSingleMemberGroup(t *testing.T) {
+	u, _, ts := rtServe(t)
+	t.Setenv("MAGPIE_ADDR", "")
+	t.Setenv("MAGPIE_PUBLIC_URL", "")
+	keys, secrets := newCaller(t, "Groups", "Other")
+	if _, err := access.Update("models-key", access.Change{Key: keys[0].ID, Models: []string{"group/*"}}); err != nil {
+		t.Fatal(err)
+	}
+	const model = "gpt-realtime-2.1-mini"
+	const direct = "oa/" + model
+	if err := provider.Save(provider.Provider{ID: "oa", Name: "OA", Key: "sk-sp-k", Chat: u.url + "/v1", Models: []string{model, "gpt-realtime-2.1", "text"}, Unlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []provider.Group{
+		{ID: model, Members: []string{direct}},
+		{ID: "two", Members: []string{direct, "oa/gpt-realtime-2.1"}},
+		{ID: "other", Members: []string{direct}, Keys: []string{keys[1].ID}},
+		{ID: "nested", Members: []string{"group/" + model}},
+		{ID: "chat", Members: []string{"oa/text"}},
+	} {
+		g.Name = g.ID
+		if err := provider.SaveGroup(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := http.Header{"X-Test-Remote": {"192.168.1.9:5000"}, "Authorization": {"Bearer " + secrets[0]}}
+	req, err := http.NewRequest("GET", ts.URL+"/v1/models?kind=all", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = h.Clone()
+	res, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || !strings.Contains(string(b), "group/"+model) {
+		t.Fatalf("models: %v %s", err, b)
+	}
+	refused := func(id string, code int) {
+		t.Helper()
+		_, res, err := rtDial(t, ts, "/v1/realtime?model="+id, h)
+		if err == nil || res == nil || res.StatusCode != code {
+			t.Errorf("%s: %v %v, want %d", id, res, err, code)
+		}
+	}
+	refused(direct, 403)
+	refused("group/two", 400)
+	refused("group/nested", 400)
+	refused("group/chat", 400)
+	refused("group/other", 403)
+	c, resp, err := rtDial(t, ts, "/v1/realtime?model=group/"+model, h)
+	if err != nil {
+		t.Fatalf("group handshake: %v %v", resp, err)
+	}
+	rtSend(t, c, websocket.MessageText, `{"type":"session.update","session":{"model":"text","voice":"a"}}`)
+	_, echo := rtRead(t, c)
+	if gjson.Get(echo, "got.session.model").Exists() {
+		t.Fatalf("changed model: %s", echo)
+	}
+	c.Close(websocket.StatusNormalClosure, "")
+	rtClosed(t, u)
+	if _, err := access.Update("accounts-key", access.Change{Key: keys[0].ID, Accounts: []string{"oa/!" + provider.KeyID("sk-sp-k")}}); err != nil {
+		t.Fatal(err)
+	}
+	refused("group/"+model, 403)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.opened) != 1 || u.opened[0].URL.Query().Get("model") != model {
+		t.Fatalf("vendor opens: %v", u.opened)
+	}
+}

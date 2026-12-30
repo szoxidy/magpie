@@ -192,22 +192,53 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		turnAway(http.StatusForbidden, toldOff(r, asked, msg))
 		return
 	}
-	if _, _, isGroup := provider.FindGroup(asked); isGroup {
-		turnAway(http.StatusBadRequest, "a realtime session goes to one model: name a model, not the routing group "+asked)
-		return
-	}
-	p, model, code, msg := resolveRealtimeModel(r, asked)
-	if code != 0 {
-		turnAway(code, msg)
-		return
+	var p provider.Provider
+	var model string
+	keyWho, held := keyHolds(r)
+	g, ms, group := provider.FindGroup(asked)
+	if group {
+		if !groupGiven(r, keyWho, held, g, ms) {
+			turnAway(keyModelRefusal(w, keyWho, asked))
+			return
+		}
+		// A socket never switches models. Resolve a single direct member
+		// once and keep the group's account and masking choices (#11677).
+		if len(ms) != 1 || len(ms[0].Via) != 0 || !isRealtimeVoiceModelID(ms[0].Provider.OwnModelID(ms[0].Model)) {
+			turnAway(http.StatusBadRequest, "a realtime session needs one direct Realtime model in "+asked)
+			return
+		}
+		if _, paused := provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock(), amountUsed); len(paused) > 0 {
+			st, msg, back := pausedRefusal(asked, paused, withKey(r.Context()), ruleClock())
+			retryAfterOn(w, back)
+			turnAway(st, msg)
+			return
+		}
+		if _, reserved := provider.RuleOnlyOut(g, ms, provider.NoRules); len(reserved) > 0 {
+			turnAway(http.StatusBadRequest, ruleOnlyError(asked, reserved))
+			return
+		}
+		if held && len(groupKeeps(keyWho, g, ms)) == 0 {
+			turnAway(keyGroupRefusal(w, keyWho, asked, ms))
+			return
+		}
+		m := ms[0]
+		p, model = m.Provider, m.Model
+		r = memberOn(heldByGroup(r, g), g, m)
+	} else {
+		var code int
+		var msg string
+		p, model, code, msg = resolveRealtimeModel(r, asked)
+		if code != 0 {
+			turnAway(code, msg)
+			return
+		}
 	}
 	if msg, off := modelOff(p, model, asked); off {
 		turnAway(http.StatusForbidden, toldOff(r, asked, msg))
 		return
 	}
-	if keyWho, held := keyHolds(r); held && !modelAllowed(keyWho, p, model) {
-		st, msg := keyModelRefusal(w, keyWho, asked)
-		turnAway(st, msg)
+	if !group && held && !modelAllowed(keyWho, p, model) {
+		turnAway(keyModelRefusal(w, keyWho, asked))
 		return
 	}
 	tries, code, msg := s.onKeys(r, p, model, asked)
@@ -233,6 +264,9 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 	var c candidate
 	var skipped []string
 	for i, try := range tries {
+		if group {
+			try.redact = ms[0].Redact
+		}
 		last := i == len(tries)-1
 		call.Provider, call.Model = try.p.ID, asked
 		u, why := realtimeURL(try.p, try.p.OwnModelID(try.model))
