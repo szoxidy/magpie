@@ -1493,7 +1493,7 @@ func AdaptiveThinking(model string) bool { return adaptiveOnly(model) }
 // relay the user set up): a relay that maps Messages onto OpenAI reads the
 // level from output_config.effort, and a budget alone left every request at
 // its default, medium (zxz8009195489 on Discord, 2026-11-04).
-var effortInOutputConfig = lazyre.New(`(?i)glm-5\.[2-4](?:$|[-.:/\[])|minimax-m(?:3\.1-flash|4)(?:$|[-.:/\[])|(?:^|[^a-z0-9])gpt-\d`)
+var effortInOutputConfig = lazyre.New(`(?i)` + glmEffortModels + `|minimax-m(?:3\.1-flash|4)(?:$|[-.:/\[])|(?:^|[^a-z0-9])gpt-\d`)
 
 // deepseekHost is DeepSeek's own API, whose Anthropic endpoint
 // (api.deepseek.com/anthropic) takes the effort in output_config.
@@ -1529,7 +1529,7 @@ func outputEffortAt(host, model string) bool {
 
 // AdaptiveWithEffort is, for agents told how to ask a model, one of
 // effortInOutputConfig's that takes thinking adaptive with its level in
-// output_config.effort: Z.ai's GLM-5.2 and GLM-5.3 (tried live on GLM-5.3,
+// output_config.effort: Z.ai's GLM-5.2–5.4 (tried live on GLM-5.3,
 // 10-24: max thought about three times high's). An agent whose budget
 // can't say max (pi-ai clamps it to high's) asks them so. MiniMax's
 // M3.1-Flash isn't, until it is tried (#3496).
@@ -1542,7 +1542,7 @@ func AdaptiveWithEffort(model string) bool { return glmOutputEffort.MatchString(
 // (clampReasoning). It is one of:
 //   - a Claude that thinks only adaptively (AdaptiveThinking), which turns
 //     a budget away;
-//   - Z.ai's GLM-5.2 and GLM-5.3 (AdaptiveWithEffort), whose Max reached
+//   - Z.ai's GLM-5.2–5.4 (AdaptiveWithEffort), whose Max reached
 //     them as high (01huadalang on Discord, 10-24);
 //   - a Gemini 3 or later (geminiGeneration), which is asked a level, never
 //     a budget: geminiLevelBody turns a budget sent to a relay into this
@@ -1555,9 +1555,11 @@ func AsksAdaptively(model string) bool {
 	return adaptiveOnly(model) || AdaptiveWithEffort(model) || geminiGeneration(strings.ToLower(model)) >= 3
 }
 
-// glmOutputEffort is effortInOutputConfig's Z.ai half that takes
-// thinking adaptive: GLM-5.4 isn't, until it is tried.
-var glmOutputEffort = lazyre.New(`(?i)glm-5\.[23](?:$|[-.:/\[])`)
+// The GLM models that take output_config.effort also take adaptive
+// thinking with it (GLM-5.4 on a custom Messages endpoint, #11685).
+const glmEffortModels = `glm-5\.[2-4](?:$|[-.:/\[])`
+
+var glmOutputEffort = lazyre.New(`(?i)` + glmEffortModels)
 
 // withOutputEffort is body asking, in output_config.effort, for the level
 // of levels nearest the reasoning it asks for; body when it asks for none.

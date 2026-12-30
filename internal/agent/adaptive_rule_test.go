@@ -26,6 +26,7 @@ func TestPiAgentsAskGeminiAdaptively(t *testing.T) {
 		{"relay/gemini-3.8-flash", true},
 		{"anth/claude-sonnet-5", true},
 		{"zcode/GLM-5.3", true},
+		{"relay/GLM-5.4-flash", true},
 		{"relay/gemini-2.5-pro", false},
 		{"kimi/kimi-k3", false},
 		{"minimax/MiniMax-M3.1-Flash", false},

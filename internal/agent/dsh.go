@@ -2795,7 +2795,7 @@ type dshPiModel struct {
 // dshPiCompat is a model's compat switches. On Anthropic's Messages API
 // pi-ai asks a model for a thinking budget unless forceAdaptiveThinking is
 // set, and a Claude that thinks only adaptively turns a budget away. Z.ai's
-// GLM-5.2 and GLM-5.3, and Gemini 3 and later, are told so too: a budget
+// GLM-5.2–5.4, and Gemini 3 and later, are told so too: a budget
 // can't ask them for xhigh or max (dshKindConfig, gateway.AsksAdaptively). On OpenAI's Responses API supportsStrictMode has pi-ai
 // say strict: false on an ordinary tool: with strict left out the API
 // normalizes a tool's schema as a strict-mode one, where every property is

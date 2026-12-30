@@ -9,7 +9,7 @@ import (
 // TestDshMaxReachesOutputEffortModels: pi-ai asks a model on Messages for a
 // budget unless it is told to think adaptively, and its budget path clamps
 // max to high (16384), so DSH's Max on zcode's GLM-5.3 reached it as high
-// (01huadalang on Discord, 10-24). Z.ai's GLM-5.2 and GLM-5.3, which take
+// (01huadalang on Discord, 10-24). Z.ai's GLM-5.2–5.4, which take
 // adaptive thinking with their level, are told to think adaptively on
 // magpie's Anthropic route, which has pi-ai send the level itself; on the
 // other routes, for MiniMax (not tried adaptive, #3496) and for a model
@@ -20,6 +20,10 @@ func TestDshMaxReachesOutputEffortModels(t *testing.T) {
 		route string
 		want  bool
 	}{
+		{"relay/glm-5.4", "anthropic-messages", true},
+		{"relay/glm-5.40", "anthropic-messages", false},
+		{"relay/glm-5.4", "openai-completions", false},
+		{"relay/glm-5.4", "openai-responses", false},
 		{"zcode/GLM-5.3", "anthropic-messages", true},
 		{"zai/glm-5.2", "anthropic-messages", true},
 		{"minimax/MiniMax-M3.1-Flash", "anthropic-messages", false},

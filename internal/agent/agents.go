@@ -1263,7 +1263,7 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 	// Messages API alone to the gateway's /v1/messages (Anthropic's
 	// SDK adds the /v1). A Claude that thinks only adaptively is
 	// told so: Pi would otherwise ask it for a thinking budget,
-	// which it turns away. So are GLM-5.2/5.3 and Gemini 3 and
+	// which it turns away. So are GLM-5.2–5.4 and Gemini 3 and
 	// later, whose xhigh and max pi-ai's budget clamps to high
 	// (gateway.AsksAdaptively, as dsh's; #6778).
 	switch {

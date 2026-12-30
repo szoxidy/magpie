@@ -1,8 +1,28 @@
 package gateway
 
 import (
+	"net/http/httptest"
 	"testing"
+
+	"github.com/yetone/magpie/internal/provider"
 )
+
+func TestGLM54AdaptiveMaxReachesRelay(t *testing.T) {
+	fresh(t)
+	up := &adaptiveVendor{}
+	srv := httptest.NewServer(up)
+	t.Cleanup(srv.Close)
+	if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Key: "k", Anthropic: srv.URL, Models: []string{"glm-5.4"}}); err != nil {
+		t.Fatal(err)
+	}
+	rt := postProto(t, New(), "/v1/messages", `{"model":"relay/glm-5.4","max_tokens":8192,"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"max"},"messages":[{"role":"user","content":"hi"}],"stream":true}`)
+	got := up.last()
+	th, _ := got["thinking"].(map[string]any)
+	oc, _ := got["output_config"].(map[string]any)
+	if rt.Effort != "max" || th["type"] != "adaptive" || oc["effort"] != "max" {
+		t.Errorf("route %q, upstream thinking %v output_config %v", rt.Effort, th, oc)
+	}
+}
 
 // TestAdaptiveOnOutputEffortModelAsksItsLevel: DSH asks a model that takes
 // its level in output_config.effort (zcode's GLM-5.3) adaptively, so that
