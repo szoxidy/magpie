@@ -49,7 +49,7 @@ func readDshCalls(f file, old *callFile) (st *callFile, kept int, ok bool) {
 		c, off, skip = *st.Dsh, st.Dsh.Tail.Off, st.Dsh.Tail.Skip
 		kept = len(st.Calls)
 	} else {
-		st = &callFile{Agent: "dsh", Path: f.path, Session: strings.TrimPrefix(f.key, "dsh:")}
+		st = &callFile{Agent: "dsh", Path: f.path}
 	}
 	headed := c.Head.Type == "session"
 	ok = true
@@ -64,9 +64,9 @@ func readDshCalls(f file, old *callFile) (st *callFile, kept int, ok bool) {
 				ok = false
 				return false
 			}
-			if st.Session == "" {
-				st.Session = c.Head.ID
-			}
+			// The gateway sees this worker's ID. Only the Sessions view
+			// groups delegated workers under the root in f.key (#11957).
+			st.Session = c.Head.ID
 			return true
 		}
 		// only an assistant/message carries a call, and only the ones a
@@ -194,15 +194,9 @@ func dshUpstream(src dshSource) string {
 // names magpie writes it under ("magpie", "magpie-responses",
 // "magpie-anthropic" and "magpie-gemini", one route per protocol —
 // agent.dshKinds — or magpie-by-<provider>, one per provider and protocol,
-// and "dial"
-// from before). A call
-// through it is logged by the gateway itself, and dsh sends the gateway no
-// session header (unlike Codex and OpenCode), so the two records cannot be
-// paired afterwards: the token counts differ call to call and there is no id
-// to match on. Such a call is therefore left out here, as OpenCode's and
-// ZCode's are (ocGatewayProvider), or it would be counted twice — once by the
-// gateway, with the provider and account that really answered, and once
-// here as a nameless local session.
+// and "dial" from before). The gateway already logs these calls. A
+// vendor provider redirected by DEEPSEEK_BASE_URL keeps its name here.
+// Usage can pair it by x-deepseek-harness-session-id when dsh sends it.
 //
 // It is the name alone: dsh's file records no baseURL, so a provider the user
 // added under one of those names, pointing at a vendor of their own, is taken

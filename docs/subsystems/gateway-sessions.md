@@ -95,7 +95,11 @@ before the body is read, has no session. Verification: `TestClaudeUserSession`,
 `TestClaudeBodySessionScope`, `TestClaudeUserSessionThroughGateway`.
 
 DSH names its session in `x-deepseek-harness-session-id`, read the same way
-after the others, and marks a request that compacts its context with
+after the others. Delegated workers send their own id. `readDshCalls` keeps
+that id in `Call.Session` so Usage can pair a local call with Lody's gateway
+record even when the file names the vendor (#11957). `CallSource.Key` still
+groups the workers under their root on the Sessions page.
+DSH marks a request that compacts its context with
 `x-deepseek-harness-compact` (#2505). `callKind` records such a call as
 `compact`, the Requests list's Compaction; a value of `0`, `false`, `no` or
 `off` is no mark, and a request without one is never taken for a compaction

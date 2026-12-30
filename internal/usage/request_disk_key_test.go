@@ -19,8 +19,9 @@ import "testing"
 // with the level in their model are read again. The probes listed by
 // their blocks (12-26) marked a chunk in request_page.go, and moved what
 // only asks the rows out of it to request_query.go: a page's sums and
-// pairings no longer move the key.
-const rowSourceKey = "source 665ff7eff0287aa42dbf8bcc2bc8646f9faf19286789a8176776b22c977b0777"
+// pairings no longer move the key. DSH parser 1 moves it to discard
+// rows that paired every worker by the root session (#11957).
+const rowSourceKey = "source ec083bcd5a2a8b5ae36ba59910c688748dbaa508b21da4e10fb68f1d39a85ff8"
 
 // When this is red, the change touched a file in rowSource's go:embed.
 // Move the change out of it if it can live elsewhere (log_index.go and

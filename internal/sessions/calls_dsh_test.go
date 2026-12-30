@@ -36,20 +36,11 @@ func TestDshCalls(t *testing.T) {
 	for _, c := range cs {
 		by[c.Session] = append(by[c.Session], c)
 	}
-	// dsh-a's subagent (dsh-b) counts in the session it ran under, as
-	// OpenCode's does; dsh-c and dsh-d are forks, whose seeded events are
-	// the session they came from and are not spent again here
+	// dsh-c and dsh-d are forks. Their seeded events are not spent again.
 	if len(cs) != 6 {
 		t.Fatalf("want 6 dsh calls, got %d: %+v", len(cs), cs)
 	}
-	// a call dsh sent through magpie's own gateway is the gateway's record
-	// to keep, as OpenCode's and ZCode's are: dsh sends the gateway no
-	// session header, so the two records cannot be paired afterwards (the
-	// token counts differ call to call) and the call would be counted
-	// twice — once by the gateway with the provider and account that
-	// really answered, once here as a nameless local session. dsh-gw holds
-	// one such call and one of its own.
-	// dsh-gw's own call is kept; only its gateway one is left out
+	// Only dsh-gw's own call is kept. The gateway logs the other one.
 	if gw := by["dsh-gw"]; len(gw) != 1 || gw[0].Upstream != "jieyue" || gw[0].Tokens != (Tokens{30, 7, 0, 0, 0}) {
 		t.Fatalf("dsh-gw's own call: %+v", gw)
 	}
@@ -61,8 +52,8 @@ func TestDshCalls(t *testing.T) {
 			t.Fatalf("the gateway's own call was counted here: %+v", c)
 		}
 	}
-	if len(by["dsh-a"]) != 3 || len(by["dsh-c"]) != 1 || len(by["dsh-d"]) != 1 {
-		t.Fatalf("by session: %d a, %d c, %d d (want 3, 1, 1)", len(by["dsh-a"]), len(by["dsh-c"]), len(by["dsh-d"]))
+	if len(by["dsh-a"]) != 2 || len(by["dsh-b"]) != 1 || len(by["dsh-c"]) != 1 || len(by["dsh-d"]) != 1 {
+		t.Fatalf("by session: %+v", by)
 	}
 	// the 999s are the older session.jsonl beside dsh-a's newest, not read
 	for _, c := range cs {
@@ -92,14 +83,14 @@ func TestDshCalls(t *testing.T) {
 		a[0].Upstream != "workbuddy-ai" || a[0].Tokens != (Tokens{10, 5, 200, 0, 0}) {
 		t.Fatalf("dsh-a's newest call (asked deepseek-v4-flash, answered deepseek-v4-flash-sg): %+v", a[0])
 	}
-	if a[1].Tokens != (Tokens{7, 3, 0, 0, 0}) {
-		t.Fatalf("the subagent's call: %+v", a[1])
+	if b := by["dsh-b"][0]; b.Tokens != (Tokens{7, 3, 0, 0, 0}) {
+		t.Fatalf("the subagent's call: %+v", b)
 	}
 	// answered with the very model asked for: not a swap, and the two agree
-	if a[2].Model != "deepseek-v4-pro" || a[2].Requested != "deepseek-v4-pro" ||
-		a[2].Upstream != "deepseek" || a[2].Tokens != (Tokens{100, 20, 1000, 0, 0}) ||
-		!a[2].Time.Equal(ms(1790503205000)) {
-		t.Fatalf("dsh-a's first call: %+v", a[2])
+	if a[1].Model != "deepseek-v4-pro" || a[1].Requested != "deepseek-v4-pro" ||
+		a[1].Upstream != "deepseek" || a[1].Tokens != (Tokens{100, 20, 1000, 0, 0}) ||
+		!a[1].Time.Equal(ms(1790503205000)) {
+		t.Fatalf("dsh-a's first call: %+v", a[1])
 	}
 	if c := by["dsh-c"][0]; c.Tokens != (Tokens{50, 10, 0, 0, 0}) {
 		t.Fatalf("dsh-c's own call: %+v", c)
@@ -290,5 +281,33 @@ func TestDshCallsEndSeedAcrossReads(t *testing.T) {
 	resetCalls()
 	if in, starts := read(); !slices.Equal(in, []int{50}) || len(starts) != 0 {
 		t.Fatalf("from the disk shard (read from %v): %v", starts, in)
+	}
+}
+
+func TestDshCallsKeepDelegatedSession(t *testing.T) {
+	h := setupAgents(t)
+	writeFile(t, filepath.Join(h, ".dsh", "sessions", "work-dsh-3f2a", "nested", "session.v4.jsonl"),
+		`{"type":"session","version":4,"id":"nested","parentSession":"dsh-b","delegationDepth":2}
+{"type":"assistant/message","time":1790503290000,"data":{"message":{"source":{"provider":"deepseek-official"}},"usage":{"inputTokens":7,"outputTokens":3}}}
+`)
+	want := map[string]int{"dsh-a": 2, "dsh-b": 1, "nested": 1}
+	for _, s := range CallSources() {
+		if s.Key != "dsh:dsh-a" {
+			continue
+		}
+		id := filepath.Base(filepath.Dir(s.Path))
+		calls := ReadCallSource(s)
+		if len(calls) != want[id] {
+			t.Fatalf("%s: %v", id, calls)
+		}
+		for _, c := range calls {
+			if c.Session != id {
+				t.Errorf("%s sent session %q, got %q", s.Path, id, c.Session)
+			}
+		}
+		delete(want, id)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing from dsh-a: %v", want)
 	}
 }

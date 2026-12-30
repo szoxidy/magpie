@@ -3,6 +3,8 @@ package usage
 import (
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"testing"
@@ -135,5 +137,43 @@ func TestMatchByIDAllocatesNoSliceAnID(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	if mallocs := after.Mallocs - before.Mallocs; mallocs > n/10 {
 		t.Fatalf("matching %d calls by id made %d allocations", n, mallocs)
+	}
+}
+
+func TestMatchDshDelegatedCallsThroughLody(t *testing.T) {
+	gateway := &rowChunk{}
+	var locals []*rowChunk
+	for _, id := range []string{"child", "sibling", "direct", "failed"} {
+		path := filepath.Join(t.TempDir(), "session.v4.jsonl")
+		data := fmt.Sprintf(`{"type":"session","version":4,"id":%q,"parentSession":"root","delegationDepth":1}
+{"type":"assistant/message","time":1790503290000,"data":{"message":{"source":{"provider":"deepseek-official"}},"usage":{"inputTokens":40349,"outputTokens":437}}}
+`, id)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		src := sessions.CallSource{Path: path, Agent: "dsh", Key: "dsh:root", Size: int64(len(data))}
+		calls := sessions.ReadCallSource(src)
+		if len(calls) != 1 {
+			t.Fatalf("%s: %v", id, calls)
+		}
+		local := &rowChunk{Source: src, serial: nextChunkSerial()}
+		local.add(Row{Record: logRecord(calls[0]), Source: "log"}, "", 0, false)
+		locals = append(locals, local)
+		if id == "direct" {
+			continue
+		}
+		r := Record{Time: calls[0].Time, Agent: "lody", Provider: "remote-magpie", Session: id, Input: 40349, Output: 437, Millis: 500}
+		if id != "sibling" {
+			r.Status = 502
+			gateway.add(Row{Record: r}, "", int64(len(gateway.Rows)), true)
+		}
+		if id != "failed" {
+			r.Status = 200
+			gateway.add(Row{Record: r}, "", int64(len(gateway.Rows)), false)
+		}
+	}
+	got := refMap(matchedBlocks([]*rowChunk{gateway}, locals, nil, nil, time.Time{}, false))
+	if len(got) != 2 || !got[rowRef{locals[0], 0}] || !got[rowRef{locals[1], 0}] {
+		t.Fatalf("only the two successful gateway calls should match: %v", got)
 	}
 }
