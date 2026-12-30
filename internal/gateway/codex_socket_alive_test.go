@@ -339,6 +339,9 @@ func TestCodexKeptSocketStuckWriteIsAskedAgain(t *testing.T) {
 	code, body, _ := alivePost(t, "acct-1", keptTurn("conv-1", "gpt-5.5", userPing), 10*time.Second)
 	wholeTurn(t, code, body)
 	h.jam()
+	// Each socket takes its bounds at start. Only the jammed one
+	// needs to give up quickly. Let its replacement send all 24 MB.
+	aliveKnobs(t, time.Minute, time.Minute, time.Minute)
 	// more than the loopback's buffers take, so the write waits
 	big := `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + strings.Repeat("a", 24<<20) + `"}]}`
 	code, body, took := alivePost(t, "acct-1", keptTurn("conv-1", "gpt-5.5", userPing, asstPong, big), 60*time.Second)
