@@ -11,9 +11,69 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 )
+
+func TestCatalogTiersFollowGatewayKey(t *testing.T) {
+	fresh(t)
+	if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Key: "k", Models: []string{"gpt-6.2-sol", "gpt-6.3-astra"}, Responses: "http://relay.invalid/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	keys, secrets := newCaller(t, "Speed")
+	h := httptest.NewServer(lanGuard(New().Handler()))
+	t.Cleanup(h.Close)
+	get := func(path, agent string) gjson.Result {
+		t.Helper()
+		req, _ := http.NewRequest("GET", h.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+secrets[0])
+		req.Header.Set("User-Agent", agent)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("%s: %v %d", path, err, res.StatusCode)
+		}
+		return gjson.ParseBytes(b)
+	}
+	for _, tc := range []struct{ set, sol, astra string }{
+		{"", "priority ultrafast", "priority"},
+		{"standard", "", ""},
+		{"fast", "priority", "priority"},
+		{"ultrafast", "priority ultrafast", "priority"},
+		{"", "priority ultrafast", "priority"},
+	} {
+		if _, err := access.Update("tier-key", access.Change{Key: keys[0].ID, ServiceTier: tc.set}); err != nil {
+			t.Fatal(err)
+		}
+		plain := get("/v1/models", "Mira")
+		dedicated := get(CodexCatalogPath, "Mira")
+		remote := get("/v1/models", "magpie")
+		for id, want := range map[string]string{"relay/gpt-6.2-sol": tc.sol, "relay/gpt-6.3-astra": tc.astra} {
+			row := plain.Get(`data.#(id=="` + id + `")`)
+			if !row.Exists() || row.Get("service_tiers").Exists() {
+				t.Errorf("shared listing: %s", row)
+			}
+			c := dedicated.Get(`models.#(slug=="` + id + `")`)
+			for name, m := range map[string]gjson.Result{"Codex": c, "Remote": remote.Get(`data.#(id=="` + id + `")`)} {
+				var tiers []string
+				for _, tier := range m.Get("service_tiers").Array() {
+					tiers = append(tiers, tier.Get("id").String())
+				}
+				if !m.Exists() || strings.Join(tiers, " ") != want {
+					t.Errorf("%s %s on key %q offers %v, want %q", name, id, tc.set, tiers, want)
+				}
+			}
+			if tc.set == "standard" && len(c.Get("additional_speed_tiers").Array()) > 0 {
+				t.Errorf("%s still offers legacy Fast", id)
+			}
+		}
+	}
+}
 
 // codexModelInfo is what codex-rs's ModelInfo can't do without
 // (protocol/src/openai_models.rs): a field missing here fails the whole

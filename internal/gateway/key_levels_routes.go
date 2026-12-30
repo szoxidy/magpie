@@ -31,10 +31,14 @@ func keyLevelsListed(r *http.Request, shown []provider.Entry) []provider.Entry {
 	return shown
 }
 
-// levelsTag is tag, a model list's, for a caller whose key's levels change
+// levelsTag is tag, a model list's, for a caller whose key's levels or tier change
 // what the list says: a Codex holding one list asks again for another.
 func levelsTag(ctx context.Context, tag string) string {
-	if held := access.Caller(ctx).Efforts; !held.Open() {
+	who := access.Caller(ctx)
+	if who.ServiceTier != "" {
+		tag += ".tier-" + who.ServiceTier
+	}
+	if held := who.Efforts; !held.Open() {
 		return tag + ".levels-" + held.Min + "-" + held.Max
 	}
 	return tag

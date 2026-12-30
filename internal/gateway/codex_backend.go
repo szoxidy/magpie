@@ -3088,7 +3088,9 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
 	// asks as (codexcat.TakesAudio)
 	all := codexMerged(own, cached, codexcat.TakesAudio(r.URL.Query().Get("client_version")))
 	// and to a gateway key, the levels it may use alone
-	codexcat.Within(all, access.Caller(r.Context()).Efforts)
+	who := access.Caller(r.Context())
+	codexcat.Within(all, who.Efforts)
+	codexcat.WithinTier(who.ServiceTier, all...)
 	// the list is the backend's and magpie's, and so is its ETag
 	w.Header().Set("ETag", codexcat.WithTag(etag, levelsTag(r.Context(), codexListTag())))
 	writeJSON(w, 200, map[string]any{"models": all})

@@ -34,6 +34,7 @@ import (
 	"github.com/yetone/magpie/internal/awake"
 	"github.com/yetone/magpie/internal/budget"
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/codexrelay"
 	"github.com/yetone/magpie/internal/egress"
 	"github.com/yetone/magpie/internal/filememo"
@@ -2231,6 +2232,7 @@ func ratesTold(m map[string]any, e provider.Entry) {
 // reading a model from either reads the same fields.
 type modelRows struct {
 	tiers   map[string][]any
+	tier    string // the requesting key's speed setting
 	priceOf func(provider.Entry) (catalog.Price, bool)
 	// prices: magpie_price as well, for another magpie that asks
 	// (PricesHeader)
@@ -2244,7 +2246,10 @@ type modelRows struct {
 // key, as they are the user's own settings.
 func newModelRows(r *http.Request, shown []provider.Entry) modelRows {
 	told := local(r) || sharedWith(r)
-	rs := modelRows{tiers: codexTiersFor(agentOf(r), shown), prices: told && r.Header.Get(provider.PricesHeader) != ""}
+	rs := modelRows{tier: access.Caller(r.Context()).ServiceTier, prices: told && r.Header.Get(provider.PricesHeader) != ""}
+	if rs.tier != settings.CodexTierStandard {
+		rs.tiers = codexTiersFor(agentOf(r), shown)
+	}
 	if told {
 		rs.priceOf = provider.EntryPricer(settings.Shared(), provider.GroupFinder())
 	}
@@ -2260,6 +2265,7 @@ func (rs modelRows) row(e provider.Entry, label string) map[string]any {
 	ratesTold(m, e)
 	if ts := rs.tiers[e.ID]; len(ts) > 0 {
 		m["service_tiers"] = ts
+		codexcat.WithinTier(rs.tier, m)
 	}
 	if rs.priceOf != nil {
 		if pr, ok := rs.priceOf(e); ok {
@@ -2836,8 +2842,8 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 			// The settings, groups and providers are read once for the list
 			// (EntryPricer), not once a model
 			//
-			// the tiers Codex here is offered on each model (#1234), for every
-			// client: another magpie offers them to its own Codex, and Cindy
+			// the tiers Codex here is offered on each model (#1234), for
+			// local agents and Remote magpie (toldModels). Cindy
 			// shows its Fast switch on a model whose tiers hold priority
 			// (#1914). A model with none says nothing (modelRows)
 			rs := newModelRows(r, shown)

@@ -74,7 +74,9 @@ func (s *Server) codexCatalog(w http.ResponseWriter, r *http.Request) {
 	// one before it fails its whole config on it
 	entries := codexcat.EntriesAudio(ms, 0, codexcat.TakesAudio(r.URL.Query().Get("client_version")))
 	codexcat.FitOwn(entries, usage.CodexUsedBy(access.Caller(r.Context()).KeyID), codexcat.OwnIn(ms))
-	codexcat.Within(entries, access.Caller(r.Context()).Efforts)
+	who := access.Caller(r.Context())
+	codexcat.Within(entries, who.Efforts)
+	codexcat.WithinTier(who.ServiceTier, entries...)
 	for _, e := range entries {
 		var one bytes.Buffer
 		enc := json.NewEncoder(&one)

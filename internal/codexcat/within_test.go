@@ -8,6 +8,34 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 )
 
+func catalogJSON(t *testing.T, es []any) string {
+	t.Helper()
+	b, err := json.Marshal(es)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestWithinTierKeepsOtherKeysCatalog(t *testing.T) {
+	var own map[string]any
+	if err := json.Unmarshal([]byte(`{"service_tiers":[{"id":"priority"},{"id":"ultrafast"}],"additional_speed_tiers":["fast"]}`), &own); err != nil {
+		t.Fatal(err)
+	}
+	other := own["service_tiers"].([]any)
+	WithinTier("priority", own)
+	if got := gjson.Parse(catalogJSON(t, []any{own})); got.Get("0.service_tiers.#.id").Raw != `["priority"]` || got.Get("0.additional_speed_tiers").Raw != `["fast"]` {
+		t.Fatal(got)
+	}
+	WithinTier("default", own)
+	if got := gjson.Parse(catalogJSON(t, []any{own})); got.Get("0.service_tiers").Raw != "[]" || got.Get("0.additional_speed_tiers").Raw != "[]" {
+		t.Fatal(got)
+	}
+	if got := gjson.Parse(catalogJSON(t, other)).Get("#.id").Raw; got != `["priority","ultrafast"]` {
+		t.Errorf("another key sees %s", got)
+	}
+}
+
 // The picker of a Codex on a gateway key offers the levels the key may use
 // (Yi_timeL on X), for OpenAI's own entries and for magpie's, Ultra among
 // them, and starts at one of them. An open range changes nothing.
@@ -24,17 +52,10 @@ func TestWithinAKeysLevels(t *testing.T) {
 			&model{Slug: "ds/plain"},
 			map[string]any{"slug": "bare"}}
 	}
-	said := func(es []any) string {
-		b, err := json.Marshal(es)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
 	open := entries()
 	Within(open, catalog.EffortRange{})
-	if said(open) != said(entries()) {
-		t.Fatalf("an open range changed the list: %s", said(open))
+	if catalogJSON(t, open) != catalogJSON(t, entries()) {
+		t.Fatalf("an open range changed the list: %s", catalogJSON(t, open))
 	}
 	for _, c := range []struct {
 		r                          catalog.EffortRange
@@ -46,7 +67,7 @@ func TestWithinAKeysLevels(t *testing.T) {
 	} {
 		es := entries()
 		Within(es, c.r)
-		got := gjson.Parse(said(es))
+		got := gjson.Parse(catalogJSON(t, es))
 		for i, want := range [][2]string{{c.own, c.ownDef}, {c.ours, c.oursDef}} {
 			e := got.Get([]string{"0", "1"}[i])
 			if l, d := e.Get("supported_reasoning_levels.#.effort").Raw, e.Get("default_reasoning_level").String(); l != want[0] || d != want[1] {

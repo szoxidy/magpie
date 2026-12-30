@@ -2899,7 +2899,12 @@ search, an image read, the decision model) is held to the highest alone. An
 issued key is held to its issuer's range too, and the keys of a group share
 one. The levels a key's lists offer are those inside its range:
 `/v1/models`, Codex's catalog and OpenCode's variants, and the lists' ETags
-change with it (`levelsTag`). Usage shows the level asked beside the one
+change with it (`levelsTag`). The same tag includes a key's service tier.
+`codexcat.WithinTier` keeps the speeds a key can use in the Codex lists and
+Remote magpie's model rows. Standard offers no speed tiers, Fast offers
+only priority, and Ultrafast retains priority for fallback. Ordinary shared
+clients still get the fields in `listedFields` alone, so they discover Fast
+from `/v1/codex/models` (`TestCatalogTiersFollowGatewayKey`). Usage shows the level asked beside the one
 sent, as wherever they differ. Without the setting a request isn't read for
 it, and goes byte for byte as before. Code: `key_levels.go`,
 `key_levels_routes.go`, `internal/codexcat/within.go`. Tests:
