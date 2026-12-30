@@ -414,8 +414,8 @@ func Servers() []Server {
 // refused to renew still is, so the agents get magpie's word to sign in
 // again rather than a sign-in of their own.
 func SignedIn(name, serverURL string) bool {
-	r, ok := Get(name)
-	return ok && r.URL == serverURL
+	r := view()[name]
+	return r != nil && r.URL == serverURL
 }
 
 // Status is a server's sign-in as the page shows it.
@@ -527,12 +527,11 @@ func Accounts(name string) []Account {
 
 // InUse is the id of the sign-in in use, "" when there is none.
 func InUse(name string) string {
-	for _, a := range Accounts(name) {
-		if a.Active {
-			return a.ID
-		}
+	r := view()[name]
+	if r == nil {
+		return ""
 	}
-	return ""
+	return idOf(r)
 }
 
 // Use puts the sign-in by that id in use: what the gateway sends the
