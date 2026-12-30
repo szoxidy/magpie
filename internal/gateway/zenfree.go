@@ -46,9 +46,8 @@ import (
 //     a stub that says never to call it, with OpenCode's own parameters.
 //     On Chat each tool says strict false, as OpenCode's do. tool_choice
 //     is left as the client sent it. A call of a stub is never handed on:
-//     it is left out of the reply, and a turn that called nothing else ends
-//     there, with what the model said so far (a short note when it said
-//     nothing), as a plain stop rather than a tool call;
+//     if it is all the model asked for and it said nothing, give it a
+//     tool error and one more chance to answer;
 //   - OpenCode's own system message goes before the client's system
 //     prompt (zenPrompt): its harness prompt, the model it runs, its Code
 //     Mode catalog, skills, the date and its environment block, for the
@@ -70,7 +69,7 @@ type zenTools struct {
 }
 
 // zenStubNote is the reply to a turn that called nothing but a stub.
-const zenStubNote = "(The model asked for a tool this session doesn't have.)"
+const zenStubNote = "(This session doesn't have the tool "
 
 // zenFreeTools offers r's tools as Zen's free tier wants them, renaming
 // them in the conversation so far too.
@@ -254,16 +253,21 @@ func openCodeDir(dir string) string {
 // zenReply turns the model's events back into the client's: its tools'
 // names, and no call of a stub. One is made for each reply.
 type zenReply struct {
-	z        *zenTools
-	dropping bool   // the open tool call is a stub's
-	stubbed  bool   // a stub was called
-	calls    int    // calls handed on
-	said     bool   // text handed on
-	shell    *Event // the open call awaiting its complete Bash parameters
-	args     strings.Builder
+	z              *zenTools
+	dropping       bool      // the open tool call is a stub's
+	stubbed        string    // the last stub called
+	hidden         collector // reasoning and calls for a stub-only turn
+	retry, retried bool
+	calls          int    // calls handed on
+	said           bool   // text handed on
+	shell          *Event // the open call awaiting its complete Bash parameters
+	args           strings.Builder
 }
 
 func (f *zenReply) see(ev Event, emit func(Event)) {
+	if !f.retried && !f.said && f.calls == 0 {
+		f.hidden.add(ev)
+	}
 	// Text and reasoning can arrive between fragments of the open call.
 	switch ev.Kind {
 	case KStart, KToolStart, KStop, KError:
@@ -272,7 +276,7 @@ func (f *zenReply) see(ev Event, emit func(Event)) {
 	switch ev.Kind {
 	case KToolStart:
 		if f.dropping = f.z.stubs[ev.Name]; f.dropping {
-			f.stubbed = true
+			f.stubbed = ev.Name
 			return
 		}
 		standIn := ev.Name == "shell" && f.z.shell != nil
@@ -293,13 +297,14 @@ func (f *zenReply) see(ev Event, emit func(Event)) {
 			return
 		}
 	case KText:
-		f.dropping = false
 		f.said = f.said || ev.Text != ""
-	case KThink, KSearch:
-		f.dropping = false
 	case KStop:
 		f.dropping = false
-		if f.stubbed && f.calls == 0 {
+		if f.stubbed != "" && f.calls == 0 {
+			if !f.said && !f.retried && (ev.Stop == "tool" || ev.Stop == "stop") {
+				f.retry = true
+				return
+			}
 			f.end(emit)
 			if ev.Stop == "tool" {
 				ev.Stop = "stop"
@@ -322,10 +327,53 @@ func (f *zenReply) releaseShell(emit func(Event)) {
 // nothing, says so.
 func (f *zenReply) end(emit func(Event)) {
 	f.releaseShell(emit)
-	if f.stubbed && f.calls == 0 && !f.said {
-		emit(Event{Kind: KText, Text: zenStubNote})
+	if f.stubbed != "" && f.calls == 0 && !f.said {
+		emit(Event{Kind: KText, Text: zenStubNote + f.stubbed + ".)"})
 		f.said = true
 	}
+}
+
+// answer returns the hidden calls to Zen with matching errors. The tools
+// and the history already have their wire names. Keep the first round's
+// usage, but give the client just one start and one stop.
+func (f *zenReply) answer(ctx context.Context, req *Request, ask round, emit func(Event)) {
+	first := f.hidden.finish()
+	var results []Part
+	for i, call := range first.Parts {
+		if call.Kind != ToolCall {
+			continue
+		}
+		if call.ID == "" {
+			call.ID = "call_stub_" + strconv.Itoa(i)
+			first.Parts[i].ID = call.ID
+		}
+		results = append(results, Part{Kind: ToolResult, CallID: call.ID, Name: call.Name, IsError: true,
+			Text: "Error: " + call.Name + " is unavailable in this session. Use an available tool or answer directly."})
+	}
+	q := *req
+	q.Messages = append(slices.Clip(q.Messages), Message{Role: "assistant", Parts: first.Parts}, Message{Role: "user", Parts: results})
+	*f = zenReply{z: f.z, retried: true}
+	in, status, msg := ask(ctx, &q)
+	if in == nil {
+		emit(Event{Kind: KError, Status: status, Text: msg})
+		return
+	}
+	var this Usage
+	names := textCallNames(q.Tools)
+	t := textCallSee{names: names, aliases: f.textCallAliases(names), see: zenSee(f, emit)}
+	for ev := range in {
+		switch ev.Kind {
+		case KStart:
+			this = ev.Usage
+			ev.Kind, ev.Usage = KUsage, this.after(first.Usage, false)
+			ev.Usage.restart = true
+		case KUsage:
+			this.add(ev.Usage)
+			ev.Usage = ev.Usage.carryUpdate(this, first.Usage)
+		}
+		t.event(ev)
+	}
+	t.release()
 }
 
 // zenSee hands ev to emit through f, or straight on when there is no f.
@@ -393,6 +441,9 @@ func zenRound(z *zenTools, ask round) round {
 			}
 			for ev := range in {
 				f.see(ev, send)
+			}
+			if f.retry && ctx.Err() == nil {
+				f.answer(ctx, req, ask, send)
 			}
 		}()
 		return out, status, msg

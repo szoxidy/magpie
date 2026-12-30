@@ -18,7 +18,7 @@ import (
 // zenServer is a gateway whose provider zen is OpenCode Zen (chat
 // completions), answering each request with the chat SSE stream reply, and
 // other an unrelated one answering the same; it records the bodies sent.
-func zenServer(t *testing.T, reply string) (*Server, map[string][]map[string]any) {
+func zenServer(t *testing.T, reply string, next ...string) (*Server, map[string][]map[string]any) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -37,6 +37,9 @@ func zenServer(t *testing.T, reply string) (*Server, map[string][]map[string]any
 		r.Body.Close()
 		var m map[string]any
 		_ = json.Unmarshal(b, &m)
+		if len(got[r.URL.Host]) > 0 && len(next) > 0 {
+			reply, next = next[0], next[1:]
+		}
 		got[r.URL.Host] = append(got[r.URL.Host], m)
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
 			Body: io.NopCloser(strings.NewReader(reply))}, nil
@@ -176,7 +179,7 @@ func TestZenFreeCodexStubs(t *testing.T) {
 	}
 
 	// a stub called with nothing said: a short note, a plain stop
-	s, _ = zenServer(t, chatSSE("", "shell", `{}`))
+	s, got = zenServer(t, chatSSE("", "shell", `{}`))
 	rec = zenSend(t, s, "/v1/chat/completions", `{"model":"zen/mimo-v2.6-flash-free","messages":[{"role":"user","content":"hi"}]}`)
 	var res struct {
 		Choices []struct {
@@ -191,8 +194,32 @@ func TestZenFreeCodexStubs(t *testing.T) {
 		t.Fatalf("%v: %s", err, rec.Body)
 	}
 	c := res.Choices[0]
-	if c.Message.Content != zenStubNote || len(c.Message.ToolCalls) != 0 || c.FinishReason != "stop" {
+	if len(got["opencode.ai"]) != 2 || c.Message.Content != zenStubNote+"shell.)" || len(c.Message.ToolCalls) != 0 || c.FinishReason != "stop" {
 		t.Fatalf("reply %s", rec.Body)
+	}
+}
+
+// #11934: a call of a missing core tool is answered inside the turn.
+// Only the declared tool the model chooses next reaches the client.
+func TestZenFreeStubResult(t *testing.T) {
+	for _, stream := range []string{"true", "false"} {
+		t.Run(stream, func(t *testing.T) {
+			s, got := zenServer(t, chatSSE("", "websearch", `{"query":"news"}`), chatSSE("", "read", `{"path":"news"}`))
+			rec := zenSend(t, s, "/v1/chat/completions", `{"model":"zen/mimo-v2.6-flash-free","stream":`+stream+`,"messages":[{"role":"user","content":"news"}],"tools":[{"type":"function","function":{"name":"Read","parameters":{"type":"object"}}}]}`)
+			asks := got["opencode.ai"]
+			if len(asks) != 2 {
+				t.Fatalf("%d requests, want a tool result and another try: %s", len(asks), rec.Body)
+			}
+			msgs := asks[1]["messages"].([]any)
+			call := msgs[len(msgs)-2].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
+			result := msgs[len(msgs)-1].(map[string]any)
+			if call["function"].(map[string]any)["name"] != "websearch" || result["role"] != "tool" || result["tool_call_id"] != call["id"] || !strings.Contains(result["content"].(string), "websearch") {
+				t.Fatalf("stub and result: %v %v", call, result)
+			}
+			if out := rec.Body.String(); !strings.Contains(out, `"name":"Read"`) || strings.Contains(out, "websearch") || !strings.Contains(out, "tool_calls") {
+				t.Fatalf("reply %s", out)
+			}
+		})
 	}
 }
 
