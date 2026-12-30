@@ -543,8 +543,11 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 		var model map[string]any
 		var models []map[string]any
 		for _, m := range sharedModels(id) {
-			j := map[string]any{"id": m.ID, "name": m.Name, "context": m.Context, "output": m.Output, "images": m.Images, "efforts": m.Efforts}
-			if j["efforts"] == nil {
+			j := map[string]any{"id": m.ID, "name": m.Name, "context": m.Context, "output": m.Output, "images": m.Images, "inputs": m.InputModalities, "efforts": m.Efforts}
+			if m.InputModalities == nil {
+				j["inputs"] = []string{}
+			}
+			if m.Efforts == nil {
 				j["efforts"] = []string{}
 			}
 			// what /v1/models says of it too, by the same names, for an
@@ -563,7 +566,7 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 			models = append(models, j)
 		}
 		if model == nil {
-			model = map[string]any{"id": ref, "name": ref, "context": 0, "output": 0, "images": false, "efforts": []string{}}
+			model = map[string]any{"id": ref, "name": ref, "context": 0, "output": 0, "images": false, "inputs": []string{}, "efforts": []string{}}
 		}
 		gk := gkey()
 		in := map[string]any{

@@ -98,6 +98,45 @@ export function connect({ gateway, model, models }) {
 	}
 }
 
+func TestPluggedConnectSeesInputs(t *testing.T) {
+	home := pluggedHome(t, `
+export const agent = { id: "videoagent", name: "Video", config: "~/.video.json", model: "model" };
+export function connect({model, models}) {
+  const inputs = m => Array.isArray(m.inputs) ? m.inputs : null;
+  return { seen: JSON.stringify([inputs(model), inputs(models.find(m => m.id === model.id)),
+    inputs(models.find(m => m.id === "relay/unknown-inputs"))]) };
+}
+`)
+	const base = "https://relay.test/v1"
+	if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Key: "k", Chat: base, Models: []string{"k3.2-flash", "unknown-inputs"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("relay", base, []catalog.Model{
+		{ID: "k3.2-flash", Images: true, InputModalities: []string{"text", "image", "video"}},
+		{ID: "unknown-inputs"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := Find("videoagent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Field("model").Set("magpie/relay/k3.2-flash"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".video.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct{ Seen string }
+	if err := json.Unmarshal(b, &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Seen != `[["text","image","video"],["text","image","video"],[]]` {
+		t.Errorf("selected model, listed model and unknown inputs: %s", file.Seen)
+	}
+}
+
 // An agent plugin's connect is given magpie's decision models as
 // decisionModels, apart from models (baranwang on X: a plugin wiring
 // magpie's judging models into its agent had no way to learn them):
