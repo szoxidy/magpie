@@ -72,7 +72,7 @@ func hanakoChatOf(t *testing.T, path string) (map[string]any, string) {
 func hanakoWant(t *testing.T) string {
 	t.Helper()
 	return `{"display_name":"magpie","base_url":"` + gatewayV1() + `","api":"openai-completions","api_key":"magpie-hanako",` +
-		`"models":[{"id":"relay/glm-4.6","name":"GLM-4.6 · Relay","context":204800,"maxOutput":131072,"image":true,"reasoning":true,"xhigh":true}]}`
+		`"models":[{"id":"relay/glm-4.6","name":"GLM-4.6 · Relay","context":204800,"maxOutput":131072,"image":true,"reasoning":true,"thinkingLevels":["low","high","xhigh"]}]}`
 }
 
 func TestHanakoHome(t *testing.T) {
@@ -181,7 +181,7 @@ func TestHanakoFiles(t *testing.T) {
 	// what magpie wrote is still read from there
 	hanakoWrite(t, filepath.Join(dir, "provider-plugins", "magpie", "providers", "magpie.json"),
 		`{"id":"magpie","displayName":"magpie","authType":"api-key","defaultBaseUrl":"`+gatewayV1()+`","defaultApi":"openai-completions",`+
-			`"models":[{"id":"relay/glm-4.6","name":"GLM-4.6 · Relay","context":204800,"maxOutput":131072,"image":true,"reasoning":true,"xhigh":true}]}`, 0o600)
+			`"models":[{"id":"relay/glm-4.6","name":"GLM-4.6 · Relay","context":204800,"maxOutput":131072,"image":true,"reasoning":true,"thinkingLevels":["low","high","xhigh"]}]}`, 0o600)
 	hanakoWrite(t, catalogPath, `{"catalogVersion":2,"providers":{"openai":{"api_key":"sk-x"},"magpie":{"api_key":"magpie-hanako"}}}`, 0o600)
 	before, _ := os.ReadFile(catalogPath)
 	if err := a.Sync(); err != nil {
@@ -760,5 +760,87 @@ func TestHanakoSealedUninstalled(t *testing.T) {
 	}
 	if a.Wired() {
 		t.Fatal("still connected")
+	}
+}
+
+func TestHanakoThinkingLevels(t *testing.T) {
+	for _, tc := range []struct {
+		name, efforts, levels string
+		xhigh, custom         bool
+	}{
+		{"astra", `["low","medium","high","xhigh","max"]`, `["low","medium","high","xhigh","max"]`, true, false},
+		{"flash", `["none","low","high","max"]`, `["off","low","high","max"]`, false, true},
+		{"xhigh without max", `["low","high","xhigh"]`, `["low","high","xhigh"]`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dir := hanakoTestHome(t)
+			hanakoWrite(t, catalog.CachePath(), `{"zai":{"models":{"glm-4.6":{"id":"glm-4.6","reasoning_options":[{"type":"effort","values":`+tc.efforts+`}]} }}}`, 0600)
+			catalog.Reset()
+			if err := hanakoSave(dir, hanakoMerged(nil)); err != nil {
+				t.Fatal(err)
+			}
+			cur, _ := hanakoCurrent(dir)
+			m := cur["models"].([]any)[0].(map[string]any)
+			levels, _ := json.Marshal(m["thinkingLevels"])
+			custom, _ := m["customThinkingLevels"].([]any)
+			if string(levels) != tc.levels || (m["xhigh"] == true) != tc.xhigh || slices.Contains(custom, any("max")) != tc.custom {
+				t.Fatalf("model: %v", m)
+			}
+		})
+	}
+}
+
+func TestHanakoSyncKeepsModelEdits(t *testing.T) {
+	for _, mode := range []string{"catalog", "plugin", "live"} {
+		t.Run(mode, func(t *testing.T) {
+			home, dir := hanakoTestHome(t)
+			const models = `[{"id":"old"},{"id":"relay/glm-4.6","thinkingLevels":["low","high"],"customThinkingLevels":["high"],"note":"mine"}]`
+			path := filepath.Join(dir, "provider-catalog.json")
+			if mode == "plugin" {
+				hanakoWrite(t, path, "HANA-SECRET-1.test", 0600)
+				hanakoWrite(t, filepath.Join(hanakoPlugin(dir), "providers", "magpie.json"), `{"models":`+models+`}`, 0600)
+			} else {
+				hanakoWrite(t, path, `{"catalogVersion":2,"providers":{"magpie":{"models":`+models+`}}}`, 0600)
+			}
+			var calls *[]hanakoCall
+			var mu *sync.Mutex
+			if mode == "live" {
+				calls, mu = fakeHanako(t, dir, "tok", func(hanakoCall) (int, string) {
+					return 200, `{"ok":true}`
+				})
+			}
+			a := hanako(home)
+			if err := a.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			cur, _ := hanakoCurrent(dir)
+			if mode == "live" {
+				mu.Lock()
+				defer mu.Unlock()
+				var body struct{ Providers map[string]map[string]any }
+				for _, c := range *calls {
+					if c.Path == "/api/config" {
+						if err := json.Unmarshal([]byte(c.Body), &body); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				cur = body.Providers["magpie"]
+			}
+			if !hanakoSame(cur, hanakoMerged(cur), mode == "plugin") {
+				t.Error("a second sync would rewrite the model")
+
+			}
+			ms, _ := cur["models"].([]any)
+			if len(ms) != 1 {
+				t.Fatalf("models: %v", ms)
+			}
+			m := ms[0].(map[string]any)
+			levels, _ := json.Marshal(m["thinkingLevels"])
+			custom, _ := json.Marshal(m["customThinkingLevels"])
+			if m["note"] != "mine" || m["context"] != float64(204800) || string(levels) != `["low","high"]` || string(custom) != `["high"]` || m["xhigh"] == true {
+				t.Errorf("synced model: %v", m)
+			}
+		})
 	}
 }

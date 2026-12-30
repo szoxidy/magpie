@@ -140,10 +140,14 @@ func hanako(home string) *Agent {
 		},
 		Sync: func() error {
 			cur, ok := hanakoCurrent(dir)
-			if !ok || hanakoSame(cur, hanakoProvider(), hanakoSealed(path)) {
+			if !ok {
 				return nil
 			}
-			return hanakoSave(dir, hanakoProvider())
+			want := hanakoMerged(cur)
+			if hanakoSame(cur, want, hanakoSealed(path)) {
+				return nil
+			}
+			return hanakoSave(dir, want)
 		},
 		Check: func() string {
 			if !onMagpie() {
@@ -184,7 +188,8 @@ func hanako(home string) *Agent {
 						}
 						stash(map[string]string{key(): prev})
 					}
-					if err := hanakoSave(dir, hanakoProvider()); err != nil {
+					cur, _ := hanakoCurrent(dir)
+					if err := hanakoSave(dir, hanakoMerged(cur)); err != nil {
 						return err
 					}
 					return hanakoChat(dir, agent, magpieID+"/"+ref)
@@ -223,13 +228,13 @@ func hanakoAgent(dir string) string {
 }
 
 type hanakoModel struct {
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	Context   int    `json:"context,omitempty"`
-	MaxOutput int    `json:"maxOutput,omitempty"`
-	Image     bool   `json:"image"`
-	Reasoning bool   `json:"reasoning"`
-	XHigh     bool   `json:"xhigh,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name,omitempty"`
+	Context        int      `json:"context,omitempty"`
+	MaxOutput      int      `json:"maxOutput,omitempty"`
+	Image          bool     `json:"image"`
+	Reasoning      bool     `json:"reasoning"`
+	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
 }
 
 type hanakoProviderEntry struct {
@@ -247,8 +252,12 @@ type hanakoProviderEntry struct {
 func hanakoProvider() hanakoProviderEntry {
 	ms := []hanakoModel{}
 	for _, m := range sharedModels("hanako") {
+		var levels []string
+		if len(m.Efforts) > 0 {
+			levels = piSupported(piModelOn(m, "", false, "openai-completions"))
+		}
 		ms = append(ms, hanakoModel{ID: m.ID, Name: m.Name, Context: m.Context, MaxOutput: maxTokens(m),
-			Image: m.Images, Reasoning: len(m.Efforts) > 0, XHigh: slices.Contains(m.Efforts, "xhigh")})
+			Image: m.Images, Reasoning: m.Reasoning || len(m.Efforts) > 0, ThinkingLevels: levels})
 	}
 	return hanakoProviderEntry{DisplayName: magpieID, BaseURL: gatewayV1(), API: "openai-completions",
 		APIKey: agentKey("hanako"), Models: ms}
@@ -310,17 +319,60 @@ func hanakoSealed(path string) bool {
 	return bytes.HasPrefix(bytes.TrimSpace(b), []byte("HANA-SECRET-"))
 }
 
-// hanakoSame reports whether the provider says all that want does; keys
-// the user added (headers, say) don't count, nor, in a sealed catalog, its
-// key, which magpie can't read.
-func hanakoSame(cur map[string]any, want hanakoProviderEntry, sealed bool) bool {
-	b, _ := json.Marshal(want)
+// hanakoMerged keeps Hana's per-model edits by id while refreshing the
+// catalog fields magpie owns. The plugin's cached maps are shared.
+func hanakoMerged(cur map[string]any) map[string]any {
+	b, _ := json.Marshal(hanakoProvider())
 	var w map[string]any
 	json.Unmarshal(b, &w)
-	if sealed {
-		delete(w, "api_key")
+	for k, v := range cur {
+		if _, managed := w[k]; !managed {
+			w[k] = v
+		}
 	}
+	byID := map[string]map[string]any{}
+	old, _ := cur["models"].([]any)
+	for _, v := range old {
+		if m, ok := v.(map[string]any); ok {
+			if id, ok := m["id"].(string); ok {
+				byID[id] = m
+			}
+		}
+	}
+	for _, v := range w["models"].([]any) {
+		m := v.(map[string]any)
+		for k, value := range byID[m["id"].(string)] {
+			switch k {
+			case "id", "name", "context", "maxOutput", "image", "reasoning", "xhigh":
+				continue
+			case "thinkingLevels":
+				if levels, _ := value.([]any); len(levels) > 0 {
+					m[k] = levels
+				}
+			default:
+				m[k] = value
+			}
+		}
+		// Hana's legacy xhigh flag promises max. A model offering max
+		// without xhigh needs max in its custom levels instead (#11954).
+		levels, _ := m["thinkingLevels"].([]any)
+		if slices.Contains(levels, any("max")) {
+			if slices.Contains(levels, any("xhigh")) {
+				m["xhigh"] = true
+			} else if _, set := m["customThinkingLevels"]; !set {
+				m["customThinkingLevels"] = levels
+			}
+		}
+	}
+	return w
+}
+
+// hanakoSame compares the merged definition, leaving a sealed key alone.
+func hanakoSame(cur, w map[string]any, sealed bool) bool {
 	for k, v := range w {
+		if sealed && k == "api_key" {
+			continue
+		}
 		c := cur[k]
 		if l, _ := v.([]any); k == "models" && len(l) == 0 {
 			if l, _ := c.([]any); len(l) == 0 {
@@ -338,7 +390,7 @@ func hanakoSame(cur map[string]any, want hanakoProviderEntry, sealed bool) bool 
 // runs, else into the catalog, whence it moves the definition into a plugin
 // of its own at start-up. An old plugin goes, or its models would be kept
 // beside the new ones.
-func hanakoSave(dir string, p hanakoProviderEntry) error {
+func hanakoSave(dir string, p map[string]any) error {
 	if s := hanakoLive(dir); s != nil {
 		return s.put("/api/config", map[string]any{"providers": map[string]any{magpieID: p}})
 	}
@@ -419,16 +471,16 @@ func errSealed(what string) error {
 // beside a sealed catalog: all but the key, which is the catalog's. With no
 // plugin file magpie isn't there to keep up to date, and only OpenHanako
 // can add it, its key going into the sealed catalog.
-func hanakoSavePlugin(dir string, p hanakoProviderEntry) error {
+func hanakoSavePlugin(dir string, p map[string]any) error {
 	file := filepath.Join(hanakoPlugin(dir), "providers", magpieID+".json")
 	if _, err := os.Stat(file); err != nil {
 		return errSealed("add magpie to")
 	}
 	return edit.SetJSON(file,
-		edit.KV{Path: "displayName", Value: p.DisplayName},
-		edit.KV{Path: "defaultBaseUrl", Value: p.BaseURL},
-		edit.KV{Path: "defaultApi", Value: p.API},
-		edit.KV{Path: "models", Value: p.Models})
+		edit.KV{Path: "displayName", Value: p["display_name"]},
+		edit.KV{Path: "defaultBaseUrl", Value: p["base_url"]},
+		edit.KV{Path: "defaultApi", Value: p["api"]},
+		edit.KV{Path: "models", Value: p["models"]})
 }
 
 func hanakoExists(path string) bool { _, err := os.Stat(path); return err == nil }
