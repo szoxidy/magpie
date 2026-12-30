@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/claudelock"
@@ -104,53 +105,42 @@ func TestClaudeDirWaitsForARefreshThere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := claudelock.Take(real+".lock", claudelock.RefreshStale)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type answer struct {
-		dir string
-		err error
-	}
-	asked := make(chan answer, 1)
-	go func() {
-		d, err := claudeSavedDir(side.User)
-		asked <- answer{d, err}
-	}()
-	// a second account, signed in to again and again while the first waits,
-	// so that some of it is after the first has begun
 	again := claudeTokens(t, "other", 8*time.Hour)
-	other := make(chan error, 1)
-	go func() {
-		for range 20 {
-			if _, err := addLogin(savedLogin{Agent: "claude", User: "other@example.com", Plan: "pro", Auth: again}); err != nil {
-				other <- err
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		other <- nil
-	}()
-	select {
-	case err := <-other:
+	later := claudeTokens(t, "later", 9*time.Hour)
+	synctest.Test(t, func(t *testing.T) {
+		release, err := claudelock.Take(real+".lock", claudelock.RefreshStale)
 		if err != nil {
+			t.Fatal(err)
+		}
+		type answer struct {
+			dir string
+			err error
+		}
+		asked := make(chan answer, 1)
+		go func() {
+			d, err := claudeSavedDir(side.User)
+			asked <- answer{d, err}
+		}()
+		// Let the first attempt reach the wait between lock tries.
+		// Its clock stands still during the other account's sign-in.
+		synctest.Wait()
+		select {
+		case a := <-asked:
+			release()
+			t.Fatalf("the directory was given while a refresh ran there: %+v", a)
+		default:
+		}
+		if _, err := addLogin(savedLogin{Agent: "claude", User: "other@example.com", Plan: "pro", Auth: again}); err != nil {
 			t.Errorf("another account: %v", err)
 		}
-	case <-time.After(claudelock.Wait * 3 / 4):
-		t.Error("another account waits for the refresh too")
-	}
-	select {
-	case a := <-asked:
-		t.Errorf("the directory was given while a refresh ran there: %+v", a)
-		asked <- a
-	default:
-	}
-	// the refresh ends as Claude Code ends one: written, then let go
-	writeFile(t, claudeDirFile(side.User), claudeTokens(t, "later", 9*time.Hour))
-	release()
-	if a := <-asked; a.err != nil || a.dir != dir {
-		t.Fatalf("after the refresh: %+v", a)
-	}
+		if err := writePrivate(claudeDirFile(side.User), later); err != nil {
+			t.Error(err)
+		}
+		release()
+		if a := <-asked; a.err != nil || a.dir != dir {
+			t.Fatalf("after the refresh: %+v", a)
+		}
+	})
 	syncSavedClaude(side.User)
 	wantSideOn(t, p, side.User, "again")
 }
