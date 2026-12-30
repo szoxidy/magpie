@@ -2404,6 +2404,9 @@ type responsesDecoder struct {
 	// thought: a summary part of the open reasoning item has given text,
 	// so the next part is set apart from it
 	thought bool
+	// Fireworks can stream the same reasoning as both text and
+	// summary. Keep the first nonempty channel of each item.
+	summaryByItem map[foundBy]bool
 	// customs are the custom_tool_calls streaming, read as function calls
 	// (asFunctionCall)
 	customs openList[*customCall]
@@ -2737,6 +2740,7 @@ func (d *responsesDecoder) decodeWhole(data string, emit func(Event)) error {
 		if ev.Item.Type == "reasoning" {
 			// an item of its own, by the id the upstream gave it (#1445)
 			d.thought, d.thinkBegan, d.thoughts.since = false, true, false
+			delete(d.summaryByItem, keyOfID(""))
 			emit(Event{Kind: KThinkStart, ID: ev.Item.ID})
 			if d.addedID == nil {
 				d.addedID = map[int]string{}
@@ -2930,14 +2934,28 @@ func (d *responsesDecoder) decodePiece(p replyPiece, data string, emit func(Even
 		emit(Event{Kind: KText, Text: p.delta})
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta",
 		"response.reasoning.delta", "response.reasoning_summary.delta":
-		d.endCall(emit)
-		if p.delta != "" && (p.typ == "response.reasoning_summary_text.delta" || p.typ == "response.reasoning_summary.delta") {
-			d.thought = true
-		}
-		d.items = true
 		if p.delta != "" {
+			summary := p.typ == "response.reasoning_summary_text.delta" || p.typ == "response.reasoning_summary.delta"
+			key := keyOfID(p.itemID)
+			if p.placed {
+				key = keyOfPlace(int64(p.index))
+			}
+			if first, ok := d.summaryByItem[key]; ok {
+				if first != summary {
+					return nil
+				}
+			} else {
+				if d.summaryByItem == nil {
+					d.summaryByItem = map[foundBy]bool{}
+				}
+				key.id = strings.Clone(key.id)
+				d.summaryByItem[key] = summary
+			}
+			d.thought = summary
 			d.thoughts.delta(p.itemID, p.at())
 		}
+		d.endCall(emit)
+		d.items = true
 		emit(Event{Kind: KThink, Text: p.delta})
 	case "response.function_call_arguments.delta":
 		d.items = true
