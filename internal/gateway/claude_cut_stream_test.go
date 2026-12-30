@@ -216,3 +216,15 @@ func TestClaudeStreamOutputCounted(t *testing.T) {
 		t.Fatalf("reply %q stop %q out %d write %d ended %q %v:\n%s", text, stop, out, write, ended, ok, raw)
 	}
 }
+
+func TestClaudeReadsALineOver64MiB(t *testing.T) {
+	lines := []string{
+		`{"type":"system","subtype":"debug","pad":"` + strings.Repeat("x", 65<<20) + `"}`,
+		`{"type":"assistant","message":{"id":"msg_long","model":"claude-opus-5-5","role":"assistant","content":[{"type":"text","text":"after the long line"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":7}}}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":"after the long line"}`,
+	}
+	text, stop, _, _, _, ended, ok := claudeReply(t, &subscriptionRun{}, lines, true)
+	if text != "after the long line" || stop != "end_turn" || ended != "stop" || !ok {
+		t.Fatalf("reply %q stop %q, run ended %q %v", text, stop, ended, ok)
+	}
+}

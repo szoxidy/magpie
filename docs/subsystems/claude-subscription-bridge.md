@@ -2721,6 +2721,10 @@ own (`reading`), so it answers while Claude Code is still starting, while
 a turn is typed in and while its reply is read (`looked`, which writes past
 everything held); every other line goes on, in order, to the loop that was
 there before (`take`), so `initialize` is still answered after `ready`.
+The helper's input and the gateway's output reader both use
+`claudetui.ReadStreamJSON`. A conversation with many inline images can fill
+a single line over 64 MiB. Both readers take the whole line, including a
+last line without a newline, and report pipe errors separately.
 The gateway's reader (`readOutput`) hands a `screen-` reply to its waiter
 before anything else is done with the line, so it never settles a turn's
 unstreamed message. Each run is asked at once and given `screenWait` (2s);

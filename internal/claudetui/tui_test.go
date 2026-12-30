@@ -2530,3 +2530,18 @@ func TestShimShowsItsScreenWhileStarting(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+func TestReadingReadsALineOver64MiB(t *testing.T) {
+	long := bytes.Repeat([]byte("x"), 65<<20)
+	in := (&shim{}).reading(io.MultiReader(bytes.NewReader(long), strings.NewReader("\r\n{\"type\":\"control_response\"}")))
+	got, ok := <-in.ch
+	if !ok || !bytes.Equal(got, long) {
+		t.Fatalf("the long line came as %d bytes (ok %v), want %d", len(got), ok, len(long))
+	}
+	if next, ok := <-in.ch; !ok || string(next) != `{"type":"control_response"}` {
+		t.Fatalf("the line after it came as %q (ok %v)", next, ok)
+	}
+	if _, ok := <-in.ch; ok || in.err != nil {
+		t.Fatalf("reading ended with a line or %v", in.err)
+	}
+}

@@ -733,6 +733,25 @@ type inLines struct {
 	err error
 }
 
+// ReadStreamJSON reads both sides of the Claude Code bridge. A whole
+// conversation with inline images can be one line over 64 MiB (#11284).
+// Each line belongs to its receiver, which may keep it after the next read.
+func ReadStreamJSON(r io.Reader, line func([]byte)) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		b, err := br.ReadBytes('\n')
+		if len(b) != 0 {
+			line(bytes.TrimSuffix(bytes.TrimSuffix(b, []byte("\n")), []byte("\r")))
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
 // reading reads r's lines, from now on: a look at the screen is answered
 // as it comes, even while a message is pasted or Claude Code starts
 // (looked), and every other line is handed on in order, to take.
@@ -740,15 +759,11 @@ func (s *shim) reading(r io.Reader) *inLines {
 	l := &inLines{ch: make(chan []byte, 64)}
 	go func() {
 		defer close(l.ch)
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64<<10), 64<<20)
-		for sc.Scan() {
-			if s.looked(sc.Bytes()) {
-				continue
+		l.err = ReadStreamJSON(r, func(b []byte) {
+			if !s.looked(b) {
+				l.ch <- b
 			}
-			l.ch <- bytes.Clone(sc.Bytes())
-		}
-		l.err = sc.Err()
+		})
 	}()
 	return l
 }

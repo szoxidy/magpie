@@ -29,7 +29,6 @@ package gateway
 // one message, written to the cache again whole.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -5456,8 +5455,6 @@ func (r *subscriptionRun) broke() {
 }
 
 func (r *subscriptionRun) readOutput(rd io.Reader) {
-	s := bufio.NewScanner(rd)
-	s.Buffer(make([]byte, 64<<10), 64<<20)
 	// A call to one of Claude Code's own tools (WebSearch) is run by Claude
 	// Code, not the client: its block is left out, and the message it ends
 	// goes on in the next one, so the client hears one reply.
@@ -6426,16 +6423,16 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			}
 		}
 	}
-	for s.Scan() {
+	err := claudetui.ReadStreamJSON(rd, func(b []byte) {
 		pmu.Lock()
-		line(s.Bytes())
+		line(b)
 		pmu.Unlock()
-	}
+	})
 	pmu.Lock()
 	defer pmu.Unlock()
 	over = true
 	settle()
-	if err := s.Err(); err != nil && !errors.Is(err, os.ErrClosed) {
+	if err != nil && !errors.Is(err, os.ErrClosed) {
 		r.emit(Event{Kind: KError, Text: err.Error()})
 	} else if cut {
 		failed("and Claude Code stopped")
