@@ -973,6 +973,10 @@ func TestCallVoiceGoesOnInTurns(t *testing.T) {
 	if rr := postLocalJSON(t, h, path, turn("again")); rr.Code != http.StatusOK || gjson.Get(rr.Body.String(), "replyText").String() != "typed" {
 		t.Fatalf("a turn: %d %s", rr.Code, rr.Body)
 	}
+	body, _ := json.Marshal(u.bodies()[0]["messages"])
+	if got := gjson.GetBytes(body, "#.content.0.text").Raw; got != `["hi","Sunny 22C","again"]` {
+		t.Errorf("typed turns after the voice ended: %s", body)
+	}
 	// the fourth, with the provider's budget spent
 	usage.Append(usage.Record{Time: time.Now(), Agent: SampleAgent, Provider: "fake", Model: "claude-sonnet-4-5", Input: 5000, Status: 200})
 	if err := provider.SetTokenBudget("fake", provider.SpendDay, &provider.SpendCap{Tokens: 1000, Period: provider.SpendDay}); err != nil {
@@ -985,6 +989,101 @@ func TestCallVoiceGoesOnInTurns(t *testing.T) {
 	// the fifth, and the minute is spent
 	postLocalJSON(t, h, path, turn("again"))
 	refused("past the minute", postLocalJSON(t, h, path, turn("again")), http.StatusTooManyRequests, "rate_limited", 2)
+}
+
+func TestCallVoiceHistory(t *testing.T) {
+	const live = "gemini-3.1-flash-live-preview"
+	for _, model := range []string{callVoiceOpenAI, callVoiceGemini, "gem/" + live} {
+		t.Run(model, func(t *testing.T) {
+			v := callVoiceServe(t, func(frame string) []string {
+				switch {
+				case gjson.Get(frame, "setup").Exists():
+					return []string{`{"setupComplete":{}}`}
+				case gjson.Get(frame, "realtimeInput").Exists():
+					return []string{
+						`{"serverContent":{"inputTranscription":{"text":"what city?"}}}`,
+						`{"serverContent":{"outputTranscription":{"text":"Tokyo"},"turnComplete":true}}`,
+						"close 1011",
+					}
+				case gjson.Get(frame, "type").String() == "input_audio_buffer.append":
+					return []string{
+						`{"type":"conversation.item.input_audio_transcription.completed","transcript":"what city?"}`,
+						`{"type":"response.output_audio_transcript.done","transcript":"Tokyo"}`,
+						`{"type":"response.done","response":{"status":"completed"}}`,
+						"close 1011",
+					}
+				}
+				return nil
+			})
+			u := newSampleUpstream(t, func(map[string]any) (int, string) { return 200, sampleSSE("end_turn", "typed") })
+			if model == "gem/"+live {
+				if err := provider.Save(provider.Provider{ID: "gem", Name: "Gem", Key: "sk-voice", Gemini: v.up + "/v1beta", Models: []string{live}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := v.open(t, model, map[string]any{"history": []map[string]string{
+				{"role": "user", "text": "destination?"},
+				{"role": "assistant", "content": "Japan"},
+			}})
+			callVoiceSend(t, c, map[string]any{"type": "audio", "data": "AAABAA=="})
+			callVoiceEnds(t, c)
+			sent := gjson.Parse("[" + strings.Join(v.u.sent(), ",") + "]")
+			if sent.Get("0.setup.historyConfig.initialHistoryInClientContent").Bool() != (model == "gem/"+live) {
+				t.Errorf("history config: %s", sent.Get("0.setup"))
+			}
+			if model == callVoiceOpenAI {
+				if sent.Get("1.item.content.0.type").String() != "input_text" || sent.Get("1.item.content.0.text").String() != "destination?" ||
+					sent.Get("2.item.role").String() != "assistant" || sent.Get("2.item.content.0.type").String() != "output_text" || sent.Get("2.item.content.0.text").String() != "Japan" {
+					t.Errorf("opening items: %s", sent)
+				}
+			} else if turns := sent.Get("1.clientContent.turns"); turns.Get("0.parts.0.text").String() != "destination?" ||
+				turns.Get("1.role").String() != "model" || turns.Get("1.parts.0.text").String() != "Japan" || sent.Get("1.clientContent.turnComplete").Bool() != (model == "gem/"+live) {
+				t.Errorf("opening turns: %s", sent)
+			}
+			rr := postLocalJSON(t, v.ts.Config.Handler, "/a/"+v.art+"/_api/call", map[string]any{
+				"t": v.tok, "op": "turn", "callId": v.callID, "text": "again",
+			})
+			if rr.Code != http.StatusOK {
+				t.Fatal(rr.Body.String())
+			}
+			body, _ := json.Marshal(u.bodies()[0]["messages"])
+			if gjson.GetBytes(body, "#.role").Raw != `["user","assistant","user","assistant","user"]` ||
+				gjson.GetBytes(body, "#.content.0.text").Raw != `["destination?","Japan","what city?","Tokyo","again"]` {
+				t.Errorf("after the voice ended: %s", body)
+			}
+		})
+	}
+}
+
+func TestCallVoiceOneReplyAtATime(t *testing.T) {
+	v := callVoiceServe(t, func(frame string) []string {
+		switch gjson.Get(frame, "type").String() {
+		case "session.update":
+			return []string{`{"type":"response.created"}`, `{"type":"response.output_text.delta","delta":"first"}`}
+		case "input_audio_buffer.append":
+			return []string{`{"type":"response.done"}`}
+		case "response.create":
+			return []string{`{"type":"response.output_text.done","text":"next"}`, `{"type":"response.done"}`}
+		}
+		return nil
+	})
+	c := v.open(t, callVoiceOpenAI, nil)
+	callVoiceUntil(t, c, "replyDelta")
+	for _, txt := range []string{"one", "two"} {
+		callVoiceSend(t, c, map[string]any{"type": "text", "text": txt})
+	}
+	callVoiceSend(t, c, map[string]any{"type": "toolResult", "id": "weather", "content": "rain"})
+	callVoiceSend(t, c, map[string]any{"type": "commit"})
+	callVoiceSend(t, c, map[string]any{"type": "audio", "data": "AAABAA=="})
+	for _, want := range []string{"first", "next"} {
+		if got := callVoiceUntil(t, c, "reply").Get("text").String(); got != want {
+			t.Fatalf("reply %q, want %q", got, want)
+		}
+	}
+	frames := gjson.Parse("[" + strings.Join(v.u.sent(), ",") + "]")
+	if got := frames.Get("#.type").Raw; got != `["session.update","conversation.item.create","conversation.item.create","conversation.item.create","input_audio_buffer.commit","input_audio_buffer.append","response.create"]` {
+		t.Errorf("sent %s", got)
+	}
 }
 
 // What the vendor says of an account stays out of the page.
@@ -1000,6 +1099,13 @@ func TestCallVoiceErrorNamesNoAccount(t *testing.T) {
 	e := callVoiceUntil(t, c, "error").String()
 	if strings.Contains(e, "SECRET") || strings.Contains(e, "example.com") || !strings.Contains(e, "insufficient_quota") {
 		t.Errorf("the page was told %s", e)
+	}
+	// A rejected create has no response.done to release the next turn.
+	callVoiceSend(t, c, map[string]any{"type": "text", "text": "again"})
+	callVoiceSend(t, c, map[string]any{"type": "audio", "data": "AAABAA=="})
+	v.u.waitSent(t, "input_audio_buffer.append")
+	if got := strings.Count(strings.Join(v.u.sent(), ""), "response.create"); got != 2 {
+		t.Errorf("after a refusal, %d response requests, want 2", got)
 	}
 }
 

@@ -198,6 +198,10 @@ func callBlocks(m map[string]any) []map[string]any {
 	return blocks
 }
 
+func callText(role, text string) map[string]any {
+	return map[string]any{"role": role, "content": []map[string]any{{"type": "text", "text": text}}}
+}
+
 // callTrimmed is history held to artifactSampleText of text, its oldest
 // turns gone first, and its newest artifactCallFrames frames. A turn goes
 // whole: a tool's result without its call is refused upstream. False when
@@ -373,10 +377,7 @@ func (s *Server) artifactCall(w http.ResponseWriter, r *http.Request) {
 				txt, _ = hmsg["content"].(string)
 			}
 			if (role == "user" || role == "assistant") && strings.TrimSpace(txt) != "" {
-				cs.history = append(cs.history, map[string]any{
-					"role":    role,
-					"content": []map[string]any{{"type": "text", "text": txt}},
-				})
+				cs.history = append(cs.history, callText(role, txt))
 			}
 		}
 		cs.history, _ = callTrimmed(cs.history)
@@ -444,10 +445,7 @@ func (s *Server) artifactCall(w http.ResponseWriter, r *http.Request) {
 		}
 		if c.Note && userText != "" {
 			cs.mu.Lock()
-			cs.history, _ = callTrimmed(append(cs.history, map[string]any{
-				"role":    "user",
-				"content": []map[string]any{{"type": "text", "text": "[Context note] " + userText}},
-			}))
+			cs.history, _ = callTrimmed(append(cs.history, callText("user", "[Context note] "+userText)))
 			cs.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]any{"noted": true})
 			return

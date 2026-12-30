@@ -568,7 +568,7 @@ func (s *Server) artifactCallWS(w http.ResponseWriter, r *http.Request) {
 	b.sendClient = func(msg map[string]any) error { return callSend(ctx, &clientMu, client, msg) }
 	b.sendUp = func(msg map[string]any) error { return callSend(ctx, &upMu, up, msg) }
 
-	if err := b.sendUp(b.setup()); err != nil {
+	if err := b.startVoice(); err != nil {
 		_ = b.sendClient(map[string]any{"type": "error", "code": "upstream_error", "message": "the voice model didn't take the call"})
 		return
 	}
@@ -667,6 +667,10 @@ type callBridge struct {
 	frames, asides     callPace
 	voice              string      // the vendor's name of the one asked for
 	spoke              atomic.Bool // the model said something aloud
+
+	// Under cs.mu. The shell retries unanswered text when the socket ends.
+	typed                    []map[string]any
+	creating, active, queued bool // awaiting response.created, running, or due next
 }
 
 // callPace counts what is sent in a minute.
@@ -803,11 +807,42 @@ func (b *callBridge) fromShell() error {
 			}
 			continue
 		}
-		events := b.openAIEvents(&m)
+		switch m.Type {
+		case "text":
+			if text := m.said(); text != "" {
+				b.cs.mu.Lock()
+				b.typed, _ = callTrimmed(append(b.typed, callText("user", text)))
+				b.cs.mu.Unlock()
+			}
+		case "interrupt":
+			b.cs.mu.Lock()
+			b.queued = false
+			b.typed = slices.DeleteFunc(b.typed, func(m map[string]any) bool {
+				text, _ := callBlocks(m)[0]["text"].(string)
+				return !strings.HasPrefix(text, "[Context note] ")
+			})
+			b.cs.mu.Unlock()
+		}
+		var events []map[string]any
 		if b.target.Protocol == callProtoGeminiLive {
 			events = b.geminiEvents(&m)
+		} else {
+			events = b.openAIEvents(&m)
 		}
 		for _, ev := range events {
+			if ev["type"] == "response.create" {
+				b.cs.mu.Lock()
+				busy := b.creating || b.active
+				if busy {
+					b.queued = true
+				} else {
+					b.creating = true
+				}
+				b.cs.mu.Unlock()
+				if busy {
+					continue
+				}
+			}
 			if b.sendUp(ev) != nil {
 				return errCallUnsent
 			}
@@ -942,6 +977,65 @@ func (b *callBridge) setup() map[string]any {
 	return b.sessionUpdate()
 }
 
+// startVoice gives the model prior text in the speakers' own roles,
+// without asking for a reply or repeating it on later settings changes.
+func (b *callBridge) startVoice() error {
+	b.cs.mu.Lock()
+	history := slices.Clone(b.cs.history)
+	b.cs.mu.Unlock()
+	setup := b.setup()
+	var turns []map[string]any
+	var items []map[string]any
+	for _, m := range history {
+		role := m["role"]
+		for _, part := range callBlocks(m) {
+			if part["type"] != "text" {
+				continue
+			}
+			if b.target.Protocol == callProtoGeminiLive {
+				if role == "assistant" {
+					role = "model"
+				}
+				turns = append(turns, map[string]any{"role": role, "parts": []map[string]any{{"text": part["text"]}}})
+				continue
+			}
+			kind := "input_text"
+			if role == "assistant" {
+				kind = "output_text"
+			}
+			item := map[string]any{"type": "message", "role": role, "content": []map[string]any{{"type": kind, "text": part["text"]}}}
+			items = append(items, item)
+		}
+	}
+	// Live 3.1 and 3.8 consume the first complete turn as history
+	// without answering. Earlier models would answer a complete turn.
+	model := b.target.bareModel()
+	initial := len(turns) > 0 && (strings.HasPrefix(model, "gemini-3.1-") || strings.HasPrefix(model, "gemini-3.8-"))
+	if initial {
+		setup["setup"].(map[string]any)["historyConfig"] = map[string]any{"initialHistoryInClientContent": true}
+	}
+	if err := b.sendUp(setup); err != nil {
+		return err
+	}
+	for _, item := range items {
+		if err := b.sendUp(map[string]any{"type": "conversation.item.create", "item": item}); err != nil {
+			return err
+		}
+	}
+	if len(turns) == 0 {
+		return nil
+	}
+	// Live accepts clientContent only after setupComplete.
+	_, raw, err := b.up.Read(b.ctx)
+	if err != nil {
+		return err
+	}
+	if !gjson.GetBytes(raw, "setupComplete").Exists() {
+		return errors.New("Gemini Live did not complete setup")
+	}
+	return b.sendUp(map[string]any{"clientContent": map[string]any{"turns": turns, "turnComplete": initial}})
+}
+
 // sessionUpdate has the session as the call wants it now. OpenAI refuses
 // the whole of an update that names a voice once the model has spoken, so
 // the voice is sent when it is new, and not after that.
@@ -1046,7 +1140,9 @@ func buildGeminiLiveSetup(cs *callSession, target *realtimeCallTarget) map[strin
 		modelName = "models/" + modelName
 	}
 	setup := map[string]any{
-		"model": modelName,
+		"model":                    modelName,
+		"inputAudioTranscription":  map[string]any{},
+		"outputAudioTranscription": map[string]any{},
 		"generationConfig": map[string]any{
 			"responseModalities": []string{"AUDIO"},
 			"speechConfig": map[string]any{
@@ -1098,8 +1194,39 @@ func emitWords(sendClient func(map[string]any) error, delta string) {
 
 // fromModel passes the model's events to the shell until either is gone.
 func (b *callBridge) fromModel() error {
-	sendClient := b.sendClient
-	var replyBuf strings.Builder
+	// Match the shell's first answer (CALL_ANSWERS). Until then the
+	// shell still owns typed turns and may replay them over HTTP.
+	answering := false
+	sendClient := func(ev map[string]any) error {
+		cs := b.cs
+		switch ev["type"] {
+		case "state":
+			if ev["state"] == "listening" {
+				answering = false
+			}
+		case "audio", "replyDelta", "reply", "tool":
+			if !answering {
+				answering = true
+				cs.mu.Lock()
+				if len(b.typed) > 0 {
+					cs.history, _ = callTrimmed(append(cs.history, b.typed...))
+					b.typed = nil
+				}
+				cs.mu.Unlock()
+			}
+		}
+		if ev["type"] == "user" || ev["type"] == "reply" {
+			role := "user"
+			if ev["type"] == "reply" {
+				role = "assistant"
+			}
+			cs.mu.Lock()
+			cs.history, _ = callTrimmed(append(cs.history, callText(role, ev["text"].(string))))
+			cs.mu.Unlock()
+		}
+		return b.sendClient(ev)
+	}
+	var replyBuf, input, output strings.Builder
 	told := false
 	for {
 		_, raw, err := b.up.Read(b.ctx)
@@ -1116,6 +1243,7 @@ func (b *callBridge) fromModel() error {
 			if sc, ok := ev["serverContent"].(map[string]any); ok {
 				if interrupted, _ := sc["interrupted"].(bool); interrupted {
 					replyBuf.Reset()
+					output.Reset()
 					_ = sendClient(map[string]any{"type": "interrupt"})
 					_ = sendClient(map[string]any{"type": "state", "state": "listening"})
 				}
@@ -1137,8 +1265,22 @@ func (b *callBridge) fromModel() error {
 						}
 					}
 				}
+				if tr, ok := sc["inputTranscription"].(map[string]any); ok {
+					txt, _ := tr["text"].(string)
+					input.WriteString(txt)
+				}
+				if tr, ok := sc["outputTranscription"].(map[string]any); ok {
+					txt, _ := tr["text"].(string)
+					output.WriteString(txt)
+				}
 				if tc, _ := sc["turnComplete"].(bool); tc {
-					if final := strings.TrimSpace(replyBuf.String()); final != "" {
+					if text := strings.TrimSpace(input.String()); text != "" {
+						_ = sendClient(map[string]any{"type": "user", "text": text})
+					}
+					input.Reset()
+					final := cmpOr(strings.TrimSpace(output.String()), strings.TrimSpace(replyBuf.String()))
+					output.Reset()
+					if final != "" {
 						_ = sendClient(map[string]any{"type": "reply", "text": final})
 					}
 					replyBuf.Reset()
@@ -1165,6 +1307,10 @@ func (b *callBridge) fromModel() error {
 		// OpenAI / Qwen / OpenRouter Realtime protocol
 		typ, _ := ev["type"].(string)
 		switch typ {
+		case "response.created":
+			b.cs.mu.Lock()
+			b.creating, b.active = false, true
+			b.cs.mu.Unlock()
 		case "input_audio_buffer.speech_started":
 			// True server-VAD barge-in: immediately clear playback on shell.
 			replyBuf.Reset()
@@ -1219,7 +1365,30 @@ func (b *callBridge) fromModel() error {
 					"message": callVendorError(gjson.GetBytes(raw, "response.status_details.error"))})
 			}
 			_ = sendClient(map[string]any{"type": "state", "state": "listening"})
+			b.cs.mu.Lock()
+			next := b.queued
+			b.creating, b.active, b.queued = next, false, false
+			b.cs.mu.Unlock()
+			if next {
+				if err := b.sendUp(map[string]any{"type": "response.create"}); err != nil {
+					return callModelGone{err, false}
+				}
+			}
 		case "error":
+			// A refused create never reaches response.done. If server VAD
+			// won the race, wait for its response and ask again then.
+			b.cs.mu.Lock()
+			b.creating = false
+			busy := gjson.GetBytes(raw, "error.code").String() == "conversation_already_has_active_response"
+			if busy {
+				b.active, b.queued = true, true
+			} else if !b.active {
+				b.queued = false
+			}
+			b.cs.mu.Unlock()
+			if busy {
+				continue
+			}
 			_ = sendClient(map[string]any{"type": "error", "code": "upstream_error", "message": callVendorError(gjson.GetBytes(raw, "error"))})
 		}
 	}

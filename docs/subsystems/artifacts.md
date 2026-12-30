@@ -2283,7 +2283,17 @@ so in one line, there only.
     - It is an ordinary turn, with the viewer's token, the minute's count and
       the provider's budget (`TestCallVoiceGoesOnInTurns`).
 
-    The spoken part of the call, and its history, aren't carried over.
+    The voice opens with the call's text history in speaker order, without
+    asking for a reply. Gemini Live 3.1 and 3.8 take a complete turn in
+    [initial history mode](https://ai.google.dev/api/live#HistoryConfig).
+    Final transcripts in both directions join the same
+    bounded history the next HTTP turn uses. Typed turns join it as the
+    answer begins, so the shell can replay unanswered ones exactly once.
+    Audio and unfinished replies stay out (`TestCallVoiceHistory`).
+  - The Realtime API takes one response at a time. Text, tool results and
+    commits still go to the conversation while a reply is running. They
+    ask for one more response together after `response.done`. Stopping
+    the reply drops that request (`TestCallVoiceOneReplyAtATime`).
   - A viewer who isn't heard reads why over the bar, and the bar goes on
     saying so (`callDeaf`): the voice that went or never came, or the
     microphone (refused by the browser, missing, in use, unplugged), which the
