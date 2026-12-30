@@ -551,12 +551,16 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 					}
 				}
 				part := Part{Kind: Thinking, Text: b.String()}
-				if block, ours := claudeseal.Open(it.EncryptedContent); ours {
+				sealed, continued := strings.CutPrefix(it.EncryptedContent, afterContinue)
+				if block, ours := claudeseal.Open(sealed); ours {
 					// Claude's block, which magpie gave the client to carry
 					// back: as Claude wrote it, and never to a Responses API
 					// (withoutClaudeSeals). One that can't be read is its
 					// summary, as before.
 					part = claudePart(block, part)
+					if continued && claudeSigned(part) && len(r.Messages) > 0 && r.Messages[len(r.Messages)-1].Role == "assistant" {
+						r.Messages = append(r.Messages, Message{Role: "user", Parts: []Part{{Kind: Text, Text: continueText}}})
+					}
 				} else if it.EncryptedContent != "" {
 					// sealed: the item goes back to a Responses API as it
 					// came, id, summary and all (#1445)
@@ -706,6 +710,9 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 		}
 	}
 	r.Messages = searchRoundsBack(r.Messages, searchTool(r.Tools).Name)
+	if !facts && r.endsWithAssistant() {
+		r.continueTurn = new(continueTurn)
+	}
 	return r, nil
 }
 
@@ -3014,16 +3021,17 @@ func resetsSaid(failed map[string]any, t time.Time) {
 // responsesEncoder writes events as a Responses stream. Codex reads the
 // full item from output_item.done and usage from response.completed.
 type responsesEncoder struct {
-	w       *sseWriter
-	model   string
-	id      string
-	created int64
-	seq     int
-	started bool
-	item    int             // index of the open output item
-	open    Kind            // kind of the open item
-	itemID  string          // id of the open item
-	text    strings.Builder // text of the open message / reasoning
+	continueTurn *continueTurn
+	w            *sseWriter
+	model        string
+	id           string
+	created      int64
+	seq          int
+	started      bool
+	item         int             // index of the open output item
+	open         Kind            // kind of the open item
+	itemID       string          // id of the open item
+	text         strings.Builder // text of the open message / reasoning
 	// a reasoning item began upstream (KThinkStart): the next thinking
 	// opens an item of its own, by thinkID when the upstream named it
 	// rs_ … . thinkUp is the id it came with whatever its shape: the
@@ -3258,7 +3266,7 @@ func (e *responsesEncoder) closeAs(sealed json.RawMessage) {
 		m := map[string]any{"id": e.itemID, "type": "reasoning", "status": "completed", "summary": summary}
 		if e.sig.Len() > 0 {
 			// Claude's block, signed, for the next request to give back
-			m["encrypted_content"] = claudeThinking(t, e.sig.String())
+			m["encrypted_content"] = e.continueTurn.carry(claudeThinking(t, e.sig.String()))
 		}
 		item = m
 		if sealed != nil {
@@ -3361,7 +3369,7 @@ func (e *responsesEncoder) event(ev Event) {
 			id := "rs_" + newID()
 			e.send("response.output_item.added", map[string]any{"output_index": e.item,
 				"item": map[string]any{"id": id, "type": "reasoning", "status": "in_progress", "summary": []any{}}})
-			item := map[string]any{"id": id, "type": "reasoning", "status": "completed", "summary": []any{}, "encrypted_content": claudeseal.Seal([]byte(ev.Text))}
+			item := map[string]any{"id": id, "type": "reasoning", "status": "completed", "summary": []any{}, "encrypted_content": e.continueTurn.carry(claudeseal.Seal([]byte(ev.Text)))}
 			e.send("response.output_item.done", map[string]any{"output_index": e.item, "item": item})
 			e.output = append(e.output, item)
 			break
@@ -3559,7 +3567,7 @@ func renderResponses(res Result, model string, named map[string]nsTool) []byte {
 			if p.sealedBy(sealAnthropic) {
 				// Claude's redacted_thinking, whole, to come back (claudeseal)
 				output = append(output, map[string]any{"id": "rs_" + newID(), "type": "reasoning", "status": "completed",
-					"summary": []any{}, "encrypted_content": claudeseal.Seal(p.Sealed)})
+					"summary": []any{}, "encrypted_content": res.continueTurn.carry(claudeseal.Seal(p.Sealed))})
 				continue
 			}
 			claude := p.SignedBy == sealAnthropic && p.Signature != ""
@@ -3572,7 +3580,7 @@ func renderResponses(res Result, model string, named map[string]nsTool) []byte {
 			}
 			item := map[string]any{"id": "rs_" + newID(), "type": "reasoning", "status": "completed", "summary": summary}
 			if claude {
-				item["encrypted_content"] = claudeThinking(p.Text, p.Signature)
+				item["encrypted_content"] = res.continueTurn.carry(claudeThinking(p.Text, p.Signature))
 			}
 			output = append(output, item)
 		case ToolCall:

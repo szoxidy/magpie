@@ -15304,7 +15304,7 @@ func makeEncoder(proto provider.Protocol, w *sseWriter, r *Request) streamEncode
 	case provider.Chat:
 		return &chatEncoder{w: w, model: model, named: r.Namespaced, marked: r.marked}
 	case provider.Responses:
-		return &responsesEncoder{w: w, model: model, named: r.Namespaced, marked: r.marked}
+		return &responsesEncoder{w: w, model: model, named: r.Namespaced, marked: r.marked, continueTurn: r.continueTurn}
 	case provider.Gemini:
 		return &geminiEncoder{w: w, model: model, opened: time.Now()}
 	}
@@ -15331,6 +15331,7 @@ func render(proto provider.Protocol, res Result, r *Request) []byte {
 	case provider.Chat:
 		return renderChat(res, model, r.Namespaced)
 	case provider.Responses:
+		res.continueTurn = r.continueTurn
 		return renderResponses(res, model, r.Namespaced)
 	case provider.Gemini:
 		if r.hideThoughts {

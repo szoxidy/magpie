@@ -639,6 +639,8 @@ type Request struct {
 	// on from (Anthropic's prefill): to a model that takes no prefill it
 	// is asked with a user turn after it (prefill.go).
 	LastIsTurn bool
+	// Shared by the outbound copies and the Responses reply encoder.
+	continueTurn *continueTurn
 	// Namespaced are the tools a Responses client offered inside a
 	// namespace, by the flat name the model is offered them under.
 	Namespaced map[string]nsTool
@@ -1036,6 +1038,7 @@ func (u *Usage) add(v Usage) {
 
 // Result is a whole reply, for non-streaming clients.
 type Result struct {
+	continueTurn     *continueTurn
 	ID               string
 	Model            string
 	Parts            []Part

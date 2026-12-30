@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"sync/atomic"
 
 	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/claudeseal"
@@ -12,6 +13,20 @@ import (
 // signature and all, or its redacted_thinking block, in encrypted_content
 // (claudeseal), and the next request reads it back into the block as
 // Claude wrote it, which Anthropic wants back on a tool loop's next turn.
+
+// A Responses client never sees the user turn userLast added. Mark
+// only the first Claude block of that reply in the opaque envelope,
+// outside the signed bytes. No conversation state stays on the server.
+const afterContinue = claudeseal.Mark + "continue:"
+
+type continueTurn struct{ added atomic.Bool }
+
+func (c *continueTurn) carry(sealed string) string {
+	if c != nil && c.added.Swap(false) {
+		return afterContinue + sealed
+	}
+	return sealed
+}
 
 // claudeThinking is the encrypted_content of a reasoning item for Claude's
 // thinking block with its signature.

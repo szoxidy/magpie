@@ -26,11 +26,12 @@ const (
 // with the user's. proto is the API it speaks; cut, when set, severs the
 // first reply after "hel" (Anthropic only). Bodies journals each call.
 type noPrefill struct {
-	proto  provider.Protocol
-	refuse string
-	cut    bool
-	mu     sync.Mutex
-	bodies []map[string]any
+	proto    provider.Protocol
+	refuse   string
+	toolTurn *claudeUp
+	cut      bool
+	mu       sync.Mutex
+	bodies   []map[string]any
 }
 
 func (f *noPrefill) serve(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,11 @@ func (f *noPrefill) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch f.proto {
 	case provider.Anthropic:
+		if f.toolTurn != nil {
+			r.Body = io.NopCloser(strings.NewReader(string(b)))
+			f.toolTurn.ServeHTTP(w, r)
+			return
+		}
 		if f.cut && call == 0 {
 			writeStream(w, []string{anthStart("m", 7), anthText("hel")}, true, "")
 			return
@@ -363,5 +369,46 @@ func TestGeminiRelayedModelTurnRefusedThenRewritten(t *testing.T) {
 	snakeCall := `{"contents":[{"role":"user","parts":[{"text":"run"}]},{"role":"model","parts":[{"function_call":{"name":"f","args":{}}}]}]}`
 	if _, changed := geminiUserLastBody([]byte(snakeCall)); changed {
 		t.Fatalf("geminiUserLastBody rewrote trailing snake_case function_call")
+	}
+}
+
+func TestCodexReplaysContinue(t *testing.T) {
+	f := &noPrefill{proto: provider.Anthropic, refuse: openCodeGoPrefillRefusal, toolTurn: &claudeUp{}}
+	post := prefillServer(t, f)
+	for _, stream := range []bool{false, true} {
+		input := []string{`{"role":"user","content":"list files"}`, `{"type":"reasoning","encrypted_content":"` + claudeThinking("A", "sig-A") + `"}`, `{"role":"assistant","content":"I will check."}`}
+		ask := func() string {
+			body := strings.Replace(codexLoopAsk(stream, "["+strings.Join(input, ",")+"]"), "a/claude-sonnet-4-5", "up/m", 1)
+			code, reply := post("/v1/responses", body)
+			if code != 200 {
+				t.Fatalf("%d: %s", code, reply)
+			}
+			return reply
+		}
+		for _, it := range replyItems(t, []byte(ask()), stream) {
+			delete(it, "id")
+			b, err := json.Marshal(it)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input = append(input, string(b))
+		}
+		if f.lastUser(f.calls()-1) != continueText {
+			t.Fatal("missing initial Continue")
+		}
+		input = append(input, `{"type":"function_call_output","call_id":"toolu_01","output":"files"}`)
+		ask()
+		f.mu.Lock()
+		msgs := f.bodies[len(f.bodies)-1]["messages"].([]any)
+		f.mu.Unlock()
+		if len(msgs) != 5 {
+			t.Fatalf("stream=%v replay has %d messages, want 5: %v", stream, len(msgs), msgs)
+		}
+		for i, want := range []string{"list files", "sig-A", continueText, "ErUBCkYIBxgCIkB2signed", "tool_result"} {
+			b, _ := json.Marshal(msgs[i])
+			if !strings.Contains(string(b), want) {
+				t.Fatalf("message %d missing %q: %s", i, want, b)
+			}
+		}
 	}
 }

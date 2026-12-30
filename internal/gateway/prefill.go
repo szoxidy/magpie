@@ -83,6 +83,9 @@ func (r *Request) endsWithAssistant() bool {
 // userLast is r with a user turn after its last, the assistant's,
 // message.
 func (r *Request) userLast() *Request {
+	if r.continueTurn != nil {
+		r.continueTurn.added.Store(true)
+	}
 	q := *r
 	q.Messages = append(q.Messages[:len(q.Messages):len(q.Messages)], Message{Role: "user", Parts: []Part{{Kind: Text, Text: continueText}}})
 	return &q
