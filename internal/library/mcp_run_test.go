@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // The fake server magpie runs for Codex: this test binary again, with
@@ -502,5 +503,51 @@ func TestRunReplyReadAfterExit(t *testing.T) {
 	_, _, err = runStart(&runSession{name: "fake"}, spec, json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"codex","version":"1"}}`))
 	if err == nil || err.Error() != "couldn't start fake: initialize: bad token" {
 		t.Fatalf("got %v, want initialize's error, bad token", err)
+	}
+}
+
+// A preview copies library.json, including the paths of Claude Code's
+// files in the original home. Resyncing in the copy removed them (#11948).
+func TestCodexDisconnectPreviewKeepsClaudeFiles(t *testing.T) {
+	h := sandbox(t)
+	write(t, filepath.Join(h, ".codex", "config.toml"), "model = \"gpt-5.4\"\n")
+	if err := provider.Save(provider.Provider{ID: "fake", Name: "Fake", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := agent.Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply("model", "fake/m1"); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	file := func(dir, name string) []SubagentFile {
+		path := filepath.Join(h, ".claude", dir, name+".md")
+		write(t, path, name)
+		paths = append(paths, path)
+		return []SubagentFile{{Name: name, Path: path, Hash: subagentHash([]byte(name))}}
+	}
+	l := Library{Applied: map[string]*Applied{"claude": {
+		RouterCommands: file("commands", "router"),
+		Commands:       file("commands", "demo"),
+		Subagents:      file("agents", "helper"),
+		Rules:          file("rules", "rule"),
+		InstrFiles:     file("rules", "instruction"),
+	}}}
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changes, err := agent.DisconnectPreview(a, exe); err != nil || len(changes) == 0 {
+		t.Errorf("Codex preview: %v, %v", changes, err)
+	}
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err != nil || string(b)+".md" != filepath.Base(p) {
+			t.Errorf("preview changed %s: %q, %v", p, b, err)
+		}
 	}
 }

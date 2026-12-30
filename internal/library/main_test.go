@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/coderun"
 	"github.com/yetone/magpie/internal/testenv"
 )
@@ -15,6 +16,16 @@ import (
 // a temp dir of their own: what they leave in it is theirs, and a skill's
 // download left there fails the run (#2321).
 func TestMain(m *testing.M) {
+	// DisconnectPreview starts this binary with the library hooks installed.
+	if len(os.Args) == 3 && os.Args[1] == agent.DryRunArg {
+		err := agent.DryRun(os.Args[2])
+		Settled()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	// started by run_code, as magpie is, to run a script
 	if coderun.Helping() {
 		os.Exit(coderun.Main())

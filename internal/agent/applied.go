@@ -817,7 +817,9 @@ type Connection struct {
 var Rewired func(id string)
 
 func (a *Agent) rewired(err error) {
-	if err == nil && Rewired != nil {
+	// A preview changes only a copy. A library sync would act on the
+	// original paths still recorded in its library.json (#11948).
+	if err == nil && Rewired != nil && !disconnectDryRun.Load() {
 		Rewired(a.ID)
 	}
 }
