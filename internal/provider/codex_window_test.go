@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // netube on Discord: a Codex Plus account's gpt-5.5 said 922K, models.dev's
@@ -67,5 +68,65 @@ func TestCodexModelsTakeCodexWindow(t *testing.T) {
 	}
 	if got != 922000 {
 		t.Errorf("OpenAI API gpt-5.5 window %d, want models.dev's 922000", got)
+	}
+}
+
+// #11861: with Full window on for Codex, CodexWindow (used by Routing) must
+// match CodexNativeWindow's max_context_window instead of staying at the
+// default context_window, while still honoring explicit provider/agent
+// overrides and the global ContextCap.
+func TestCodexWindowFollowsFullWindowAndOverrides(t *testing.T) {
+	signIn(t)
+	catalog.Reset()
+	t.Cleanup(catalog.Reset)
+	if err := catalog.SaveLive("codex", CodexBase, []catalog.Model{
+		{ID: "gpt-6.2-astra", Context: 200000, MaxContext: 800000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := CodexWindow("", "gpt-6.2-astra"); got != 200000 {
+		t.Fatalf("Full window off: CodexWindow = %d, want 200000", got)
+	}
+
+	if err := settings.Save(settings.Settings{
+		AgentCompacts: map[string]settings.AgentCompact{"codex": {Full: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := CodexWindow("", "gpt-6.2-astra"); got != 800000 {
+		t.Errorf("Full window on: CodexWindow = %d, want 800000", got)
+	}
+
+	if err := settings.Save(settings.Settings{
+		ContextCap:    600000,
+		AgentCompacts: map[string]settings.AgentCompact{"codex": {Full: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := CodexWindow("", "gpt-6.2-astra"); got != 600000 {
+		t.Errorf("Full window + ContextCap 600K: CodexWindow = %d, want 600000", got)
+	}
+
+	if err := settings.Save(settings.Settings{
+		AgentCompacts: map[string]settings.AgentCompact{"codex": {Full: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(Provider{ID: "codex", Contexts: map[string]int{"gpt-6.2-astra": 400000}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := CodexWindow("", "gpt-6.2-astra"); got != 400000 {
+		t.Errorf("provider override: CodexWindow = %d, want 400000", got)
+	}
+
+	if err := settings.Save(settings.Settings{
+		AgentCompacts: map[string]settings.AgentCompact{"codex": {Full: true}},
+		AgentContexts: map[string]map[string]int{"codex": {"codex/gpt-6.2-astra": 500000}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := CodexWindow("", "gpt-6.2-astra"); got != 500000 {
+		t.Errorf("agent override: CodexWindow = %d, want 500000", got)
 	}
 }

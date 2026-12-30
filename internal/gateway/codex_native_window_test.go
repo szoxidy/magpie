@@ -75,11 +75,21 @@ func TestCodexNativeTurnTakesCodexWindow(t *testing.T) {
 	}
 	// the window magpie's Codex subscription's list gives comes before
 	// Codex CLI's cache
-	if err := catalog.SaveLive("codex", provider.CodexBase, []catalog.Model{{ID: "gpt-5.5", Context: 258000}}); err != nil {
+	if err := catalog.SaveLive("codex", provider.CodexBase, []catalog.Model{{ID: "gpt-5.5", Context: 258000, MaxContext: 800000}}); err != nil {
 		t.Fatal(err)
 	}
 	if r := turn(); r.Prompt == nil || r.Prompt.Window != 258000 {
 		t.Errorf("with the subscription's list: prompt %+v, want 258000", r.Prompt)
+	}
+	// with Full window on, Routing matches the max_context_window handed to Codex (#11861)
+	if err := provider.SetFullContext(true); err != nil {
+		t.Fatal(err)
+	}
+	if r := turn(); r.Prompt == nil || r.Prompt.Window != 800000 {
+		t.Errorf("with Full window on: prompt %+v, want 800000", r.Prompt)
+	}
+	if err := provider.SetFullContext(false); err != nil {
+		t.Fatal(err)
 	}
 	// the user's own window on the codex provider is the one Codex is told
 	if err := provider.Save(provider.Provider{ID: "codex", Contexts: map[string]int{"gpt-5.5": 400000}}); err != nil {

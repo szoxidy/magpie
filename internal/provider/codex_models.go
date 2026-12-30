@@ -1146,19 +1146,15 @@ func CodexNativeWindow(restore bool) func(slug string, backendWindow, backendMos
 
 // CodexWindow is the context window Codex works in for one of its own
 // models, by the backend's slug, for a request to the ChatGPT backend or
-// OpenAI's API that Codex sent through magpie: the window the user set on
-// the codex provider, else the one the account's own list gives (user, ""
-// for any), else magpie's Codex subscription's, else Codex CLI's
-// models_cache.json's; 0 when none says. models.dev's input limit for the
-// same id is OpenAI's API's (gpt-5.5's 922K), not the window Codex holds
-// a conversation to (272K): netube on Discord saw Routing say 922K for a
-// Codex Plus account.
+// OpenAI's API that Codex sent through magpie: applying the same
+// provider, agent and Full window rules as CodexNativeWindow over the
+// account's own list (user, "" for any), else magpie's Codex
+// subscription's, else Codex CLI's models_cache.json's; 0 when none says.
+// models.dev's input limit for the same id is OpenAI's API's (gpt-5.5's
+// 922K), not the window Codex holds a conversation to (272K): netube on
+// Discord saw Routing say 922K for a Codex Plus account.
 func CodexWindow(user, slug string) int {
-	p, _ := find(All(), "codex")
 	capped := settings.Shared()
-	if n := p.ContextOf(slug); n > 0 {
-		return capped.CappedOwn(n)
-	}
 	var lists [][]catalog.Model
 	if user != "" {
 		if live, _, ok := catalog.Live(accountModels("codex", user)); ok {
@@ -1169,12 +1165,23 @@ func CodexWindow(user, slug string) int {
 		lists = append(lists, live)
 	}
 	lists = append(lists, catalog.Codex())
+	base, most := 0, 0
 	for _, ms := range lists {
 		for _, m := range ms {
 			if n := catalog.Window(m.Context); m.ID == slug && n > 0 {
-				return capped.Capped(n)
+				base, most = n, catalog.Window(m.MaxContext)
+				break
 			}
 		}
+		if base > 0 {
+			break
+		}
+	}
+	if n, _, ok := CodexNativeWindow(false)(slug, base, most); ok {
+		return n
+	}
+	if base > 0 {
+		return capped.Capped(base)
 	}
 	return 0
 }
