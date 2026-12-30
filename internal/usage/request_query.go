@@ -1085,6 +1085,9 @@ var requestDiskLeastRows = 20000
 // requestDiskSaves are the writes under way, for the tests to wait on.
 var requestDiskSaves sync.WaitGroup
 
+// RequestsSavedForTest waits for writes started by the pages already read.
+func RequestsSavedForTest() { requestDiskSaves.Wait() }
+
 // savingDisk, in tests, is called by a write before it writes the file.
 var savingDisk func()
 

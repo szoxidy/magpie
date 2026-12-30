@@ -115,8 +115,13 @@ func TestPricedDaysMagpie(t *testing.T) {
 	if err := usage.PricesAsked(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// A write still running leaves new chunks for the next read to
+	// save. Give the last read that chance, then wait for its write
+	// too. An earlier write can already carry the same catalog stamp.
+	usage.RequestsSavedForTest()
 	a.Then = askAll(t)
-	waitForRows(t)
+	usage.RequestsSavedForTest()
+	checkRows(t)
 	usage.PricesAside(false)
 	sessions.Saved()
 	b, err := json.Marshal(a)
@@ -186,20 +191,17 @@ func (c *counted) sum(t usage.Totals) {
 	c.add(t.Calls, t.Input+t.Output+t.CacheRead+t.CacheWrite, t.Unpriced, t.Cost)
 }
 
-// waitForRows waits for the file of the Requests page's rows, written
-// behind the page, to be one of the catalog the asks name.
-func waitForRows(t *testing.T) {
+// checkRows checks the saved index against the catalog the asks name.
+func checkRows(t *testing.T) {
 	t.Helper()
 	dir := filepath.Dir(sessions.CachePath())
 	want := []byte("asked:" + askedBase(t, dir))
-	for end := time.Now().Add(2 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
-		b, _ := os.ReadFile(filepath.Join(dir, "requests-v1.bin"))
-		if bytes.Contains(b[:min(len(b), 1<<20)], want) {
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatalf("no requests-v1.bin of %s", want)
-		}
+	b, err := os.ReadFile(filepath.Join(dir, "requests-v1.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b[:min(len(b), 1<<20)], want) {
+		t.Fatalf("no requests-v1.bin of %s", want)
 	}
 }
 
