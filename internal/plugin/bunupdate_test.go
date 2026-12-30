@@ -449,3 +449,116 @@ func TestBunDownloadThatGoesSilentIsAStall(t *testing.T) {
 		t.Fatalf("err = %v, want a stall", err)
 	}
 }
+
+func bunReleaseAPI(t *testing.T, serve http.HandlerFunc) {
+	t.Helper()
+	latest := bunLatest
+	bunHome(t, "", time.Time{})
+	bunLatest = latest // exercise the real release check
+	srv := httptest.NewServer(serve)
+	t.Cleanup(srv.Close)
+	was := githubAPI
+	githubAPI = srv.URL
+	t.Cleanup(func() { githubAPI = was })
+}
+
+func TestBunLatestNotModified(t *testing.T) {
+	published := time.Now().UTC().Truncate(time.Second)
+	var requests atomic.Int32
+	bunReleaseAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		tag := r.Header.Get("If-None-Match")
+		switch requests.Add(1) {
+		case 1:
+			if tag != "" {
+				t.Errorf("first request sent %q", tag)
+			}
+			w.Header().Set("ETag", `W/"one"`)
+			fmt.Fprintf(w, `{"tag_name":"bun-v9.9.9","published_at":%q}`, published.Format(time.RFC3339))
+		case 2:
+			if tag != `W/"one"` {
+				t.Errorf("conditional request sent %q", tag)
+			}
+			w.WriteHeader(http.StatusNotModified)
+		case 3:
+			w.Header().Set("ETag", `"bad"`)
+			fmt.Fprint(w, `{"tag_name":"not-a-release"}`)
+		default:
+			if tag != `W/"one"` {
+				t.Errorf("invalid release replaced the cached tag: %q", tag)
+			}
+			fmt.Fprint(w, `{"tag_name":"bun-v9.9.10","published_at":"2026-10-01T00:00:00Z"}`)
+		}
+	})
+	ctx := context.Background()
+	if got, err := CheckBun(ctx); err != nil || got != "" {
+		t.Fatalf("unsettled release: %q, %v", got, err)
+	}
+	if v, at, err := bunLatest(ctx); err != nil || v != "9.9.9" || !at.Equal(published) {
+		t.Fatalf("304: %q, %v, %v", v, at, err)
+	}
+	if _, _, err := bunLatest(ctx); err == nil {
+		t.Fatal("accepted invalid release")
+	}
+	if v, _, err := bunLatest(ctx); err != nil || v != "9.9.10" {
+		t.Fatalf("new release: %q, %v", v, err)
+	}
+}
+
+func TestBunLatestBackoff(t *testing.T) {
+	for _, code := range []int{403, 429} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			var requests atomic.Int32
+			bunReleaseAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 2 {
+					fmt.Fprintf(w, `{"tag_name":"bun-v%s","published_at":"2026-10-01T00:00:00Z"}`, BunVersion)
+					return
+				}
+				if code == 403 {
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", fmt.Sprint(time.Now().Add(18*time.Hour).Unix()))
+				} else {
+					w.Header().Set("Retry-After", "64800")
+				}
+				w.WriteHeader(code)
+			})
+			for range 2 {
+				if _, err := CheckBun(context.Background()); err == nil {
+					t.Fatal("rate limit not reported")
+				}
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("asked %d times during backoff", requests.Load())
+			}
+			s := readBunState()
+			if time.Until(s.Release.RetryAt) < 17*time.Hour {
+				t.Fatalf("ignored GitHub's deadline: %v", s.Release.RetryAt)
+			}
+			s.Release.RetryAt = time.Now().Add(-time.Minute)
+			if err := writeBunState(s); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CheckBun(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if r := readBunState().Release; r.Delay != 0 || !r.RetryAt.IsZero() || requests.Load() != 2 {
+				t.Fatalf("backoff after success: %+v", r)
+			}
+		})
+	}
+}
+
+func TestBunLatestRetryIntervals(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	var r bunReleaseInfo
+	for _, hours := range []time.Duration{12, 24, 48, 48} {
+		r.backOff(nil, now)
+		if got := r.RetryAt.Sub(now); got != hours*time.Hour {
+			t.Fatalf("retry in %v, want %dh", got, hours)
+		}
+	}
+	until := now.Add(72 * time.Hour)
+	r.backOff(http.Header{"Retry-After": {until.Format(http.TimeFormat)}}, now)
+	if !r.RetryAt.Equal(until) {
+		t.Fatalf("Retry-After date: %v, want %v", r.RetryAt, until)
+	}
+}

@@ -15,10 +15,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,8 +40,9 @@ type bunState struct {
 	// Previous is the one it ran on before, kept to fall back on.
 	Previous string `json:"previous,omitempty"`
 	// Bad are versions that failed their try or the host's start.
-	Bad     []string  `json:"bad,omitempty"`
-	Checked time.Time `json:"checked,omitzero"`
+	Bad     []string       `json:"bad,omitempty"`
+	Checked time.Time      `json:"checked,omitzero"`
+	Release bunReleaseInfo `json:"release,omitzero"`
 }
 
 // bunRoot is where magpie keeps its Buns and their state.json. A musl
@@ -145,11 +148,69 @@ func bunReported(exe string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// A 304 can still make a release eligible: it may have turned two days
+// old since the last check. Keep the publication time with its validator.
+type bunReleaseInfo struct {
+	ETag      string        `json:"etag,omitempty"`
+	Version   string        `json:"version,omitempty"`
+	Published time.Time     `json:"published,omitzero"`
+	RetryAt   time.Time     `json:"retryAt,omitzero"`
+	Delay     time.Duration `json:"delay,omitempty"`
+}
+
+func (r bunReleaseInfo) save() error {
+	// The host may have fallen back while GitHub was answering.
+	bunMu.Lock()
+	defer bunMu.Unlock()
+	s := readBunState()
+	s.Release = r
+	return writeBunState(s)
+}
+
+// Wait at least as long as GitHub asks, even across restarts. Repeated
+// refusals space the six-hour checks out to twelve, 24 and then 48 hours.
+func (r *bunReleaseInfo) backOff(h http.Header, now time.Time) {
+	r.Delay = min(2*max(bunEvery, r.Delay), 48*time.Hour)
+	r.RetryAt = now.Add(r.Delay)
+	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && reset > r.RetryAt.Unix() {
+		r.RetryAt = time.Unix(reset, 0)
+	}
+	retry := h.Get("Retry-After")
+	at, err := http.ParseTime(retry)
+	if err != nil {
+		if seconds, err := strconv.ParseUint(retry, 10, 32); err == nil {
+			at = now.Add(time.Duration(seconds) * time.Second)
+		}
+	}
+	if at.After(r.RetryAt) {
+		r.RetryAt = at
+	}
+}
+
 // bunLatest is Bun's newest release and when it was published (tests stub it).
 var bunLatest = func(ctx context.Context) (string, time.Time, error) {
-	b, err := getURL(ctx, githubAPI+"/repos/oven-sh/bun/releases/latest", 4<<20)
+	cache := readBunState().Release
+	if time.Now().Before(cache.RetryAt) {
+		return "", time.Time{}, fmt.Errorf("Bun release check deferred until %s", cache.RetryAt)
+	}
+	tag := cache.ETag
+	if !bunVersionRe.MatchString(cache.Version) || cache.Published.IsZero() {
+		tag = ""
+	}
+	b, res, err := getURLFrom(ctx, githubAPI+"/repos/oven-sh/bun/releases/latest", 4<<20, true, tag)
 	if err != nil {
+		if res != nil && (res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests) {
+			cache.backOff(res.Header, time.Now())
+			err = errors.Join(err, cache.save())
+		}
 		return "", time.Time{}, err
+	}
+	if res.StatusCode == http.StatusNotModified {
+		if cache.Delay != 0 {
+			cache.Delay, cache.RetryAt = 0, time.Time{}
+			err = cache.save()
+		}
+		return cache.Version, cache.Published, err
 	}
 	var r struct {
 		Tag       string    `json:"tag_name"`
@@ -161,10 +222,11 @@ var bunLatest = func(ctx context.Context) (string, time.Time, error) {
 		return "", time.Time{}, err
 	}
 	v := strings.TrimPrefix(r.Tag, "bun-v")
-	if r.Draft || r.Pre || !bunVersionRe.MatchString(v) {
+	if r.Draft || r.Pre || r.Published.IsZero() || !bunVersionRe.MatchString(v) {
 		return "", time.Time{}, fmt.Errorf("Bun's latest release is %q", r.Tag)
 	}
-	return v, r.Published, nil
+	latest := bunReleaseInfo{ETag: res.Header.Get("ETag"), Version: v, Published: r.Published}
+	return v, r.Published, latest.save()
 }
 
 // tryBun runs a downloaded Bun on what the host needs of it: it says its
@@ -319,15 +381,28 @@ func KeepBunUpdated(ctx context.Context) {
 		case <-t.C:
 		}
 		replaceOutgrownBun(ctx) // again, when the first download failed
-		if len(Load().Plugins) > 0 && HasBun() {
-			// no bound on the whole: a slow download still moving
-			// finishes, and one that stops sending is ended by
-			// downloadStall (#5572)
-			if _, err := CheckBun(ctx); err != nil {
+		if len(Load().Plugins) == 0 || !HasBun() {
+			t.Reset(bunEvery)
+			continue
+		}
+		if wait := time.Until(readBunState().Release.RetryAt); wait > 0 {
+			t.Reset(wait)
+			continue
+		}
+		// no bound on the whole: a slow download still moving
+		// finishes, and one that stops sending is ended by
+		// downloadStall (#5572)
+		wait := bunEvery
+		if _, err := CheckBun(ctx); err != nil {
+			cache := readBunState().Release
+			retry := time.Until(cache.RetryAt)
+			wait = max(wait, retry)
+			// Report the first refusal and every unrelated error.
+			if retry <= 0 || cache.Delay == 2*bunEvery {
 				log.Printf("plugins: looking for a newer Bun: %s", err)
 			}
 		}
-		t.Reset(bunEvery)
+		t.Reset(wait)
 	}
 }
 

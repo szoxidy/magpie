@@ -504,28 +504,33 @@ func sweepBunZips() {
 }
 
 func getURL(ctx context.Context, url string, limit int64) ([]byte, error) {
-	return getURLFrom(ctx, url, limit, true)
+	b, _, err := getURLFrom(ctx, url, limit, true, "")
+	return b, err
 }
 
 func getURLOfficial(ctx context.Context, url string, limit int64) ([]byte, error) {
-	return getURLFrom(ctx, url, limit, false)
+	b, _, err := getURLFrom(ctx, url, limit, false, "")
+	return b, err
 }
 
 // getURLFrom reads url, once more over HTTP/1.1 when the connection broke
 // off (netproxy.AgainOverHTTP1): Bun's zip is tens of MB, which a proxy
 // that cuts HTTP/2 streams part way breaks on each try over HTTP/2.
-func getURLFrom(ctx context.Context, url string, limit int64, mirror bool) ([]byte, error) {
+// The response carries the status and headers. Its body is closed.
+func getURLFrom(ctx context.Context, url string, limit int64, mirror bool, etag string) ([]byte, *http.Response, error) {
 	ctx = netproxy.Downloads(ctx)
-	var b []byte
+	var buf bytes.Buffer
+	var res *http.Response
 	err := netproxy.AgainOverHTTP1(ctx, func(ctx context.Context) error {
-		var buf bytes.Buffer
-		if _, err := getURLOnce(ctx, url, limit, mirror, &buf); err != nil {
-			return err
-		}
-		b = buf.Bytes()
-		return nil
+		buf.Reset()
+		var err error
+		res, err = getURLOnce(ctx, url, limit, mirror, etag, &buf)
+		return err
 	})
-	return b, err
+	if err != nil {
+		return nil, res, err
+	}
+	return buf.Bytes(), res, nil
 }
 
 // goOnGain and goOnMost bound how a download that broke off is asked for
@@ -583,7 +588,7 @@ func getRestOnce(ctx context.Context, url string, limit int64, f *os.File) (gone
 		_, err := f.Seek(0, io.SeekStart)
 		return err
 	}
-	res, err := askURL(ctx, url, true, have)
+	res, err := askURL(ctx, url, true, have, "")
 	if err != nil {
 		return false, err
 	}
@@ -595,7 +600,7 @@ func getRestOnce(ctx context.Context, url string, limit int64, f *os.File) (gone
 		if err := over(); err != nil {
 			return false, err
 		}
-		if res, err = askURL(ctx, url, true, 0); err != nil {
+		if res, err = askURL(ctx, url, true, 0, ""); err != nil {
 			return false, err
 		}
 	}
@@ -627,38 +632,40 @@ func getRestOnce(ctx context.Context, url string, limit int64, f *os.File) (gone
 // finishes (#5572). A var for tests.
 var downloadStall = 60 * time.Second
 
-// getURLOnce writes url's body to to, limit bytes at most, and says how
-// many it wrote.
-func getURLOnce(ctx context.Context, url string, limit int64, mirror bool, to io.Writer) (n int64, err error) {
+// getURLOnce writes url's body to to, limit bytes at most.
+func getURLOnce(ctx context.Context, url string, limit int64, mirror bool, etag string, to io.Writer) (res *http.Response, err error) {
 	ctx, w := stall.Start(ctx, downloadStall)
 	defer w.Stop()
 	defer func() { err = w.Err(err) }()
-	res, err := askURL(ctx, url, mirror, 0)
+	res, err = askURL(ctx, url, mirror, 0, etag)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotModified && etag != "" {
+		return res, nil
+	}
 	if res.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("%s: %s", url, res.Status)
+		return res, fmt.Errorf("%s: %s", url, res.Status)
 	}
-	n, err = io.Copy(to, io.LimitReader(w.Reader(res.Body), limit+1))
-	if err != nil {
-		return n, err
+	n, err := io.Copy(to, io.LimitReader(w.Reader(res.Body), limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("%s: too large", url)
 	}
-	if n > limit {
-		return n, fmt.Errorf("%s: too large", url)
-	}
-	return n, nil
+	return res, err
 }
 
 // askURL asks for url, from its byte from on.
-func askURL(ctx context.Context, url string, mirror bool, from int64) (*http.Response, error) {
+func askURL(ctx context.Context, url string, mirror bool, from int64, etag string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	if from > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
 	}
 	// Bun's newest release is asked of GitHub's API: with the user's
 	// GitHub token, as every request magpie makes to it is (#1942)
