@@ -624,14 +624,26 @@ func TestServeKeepsMoEChunkUnlessUserSets(t *testing.T) {
 	}
 }
 
+// Only the fake's first n requests hang. Give a healthy retry its
+// normal time even when other packages keep the machine busy.
+func hangFirst(t *testing.T, n int) {
+	was := classifyTimeout
+	classifyTimeout = func(size int) time.Duration {
+		if n > 0 {
+			n--
+			return 300 * time.Millisecond
+		}
+		return was(size)
+	}
+	t.Cleanup(func() { classifyTimeout = was })
+}
+
 // A request pf-serve takes too long over on the GPU (#3682: 480 KB on an
 // RX 470/580, killed at classifyTimeout) is tried again on the GPU, not
 // moved to a CPU 3x slower for the rest of the run.
 func TestGPUTimeoutStaysOnGPU(t *testing.T) {
 	log, gpu := gpuInstall(t, "gpuhangonce")
-	was := classifyTimeout
-	classifyTimeout = func(int) time.Duration { return 300 * time.Millisecond }
-	t.Cleanup(func() { classifyTimeout = was })
+	hangFirst(t, 1)
 	got, err := Find([]string{"hi Alice"})
 	if err != nil || !reflect.DeepEqual(got, [][]redact.Found{{person(3, 8)}}) {
 		t.Fatalf("Find = %v, %v", got, err)
@@ -654,9 +666,7 @@ func TestGPUTimeoutStaysOnGPU(t *testing.T) {
 // to the CPU, as for one that dies. Until the GPU is tried again.
 func TestGPUHungTwiceMovesToCPU(t *testing.T) {
 	log, gpu := gpuInstall(t, "gpuhang")
-	was := classifyTimeout
-	classifyTimeout = func(int) time.Duration { return 300 * time.Millisecond }
-	t.Cleanup(func() { classifyTimeout = was })
+	hangFirst(t, 2)
 	if _, err := Find([]string{"hi Alice"}); err == nil {
 		t.Fatal("a GPU that hangs twice answered")
 	}
