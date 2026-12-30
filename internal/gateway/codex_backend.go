@@ -3599,6 +3599,66 @@ func localCompactionMeta(raw json.RawMessage) (json.RawMessage, bool) {
 // model, reasoning items with nothing sealed in them (withoutBareReasoning).
 func bareReasoningRefused(model string) string { return "bare reasoning\x00" + model }
 
+// kimiEmptyInput recognizes Kimi's refusal of an empty message (#11926).
+// A relay puts the original request error in error.message and answers
+// 503. A busy relay or an unrelated 503 must still be tried as before.
+func kimiEmptyInput(status int, b []byte) string {
+	if !bytes.Contains(b, []byte("11151")) {
+		return ""
+	}
+	e := topGet(b, "error")
+	msg := e.Get("message").String()
+	inner := gjson.Parse(msg)
+	if e.Get("code").String() != "11151" && inner.Get("code").String() != "11151" {
+		return ""
+	}
+	if inner.IsObject() {
+		msg = cmp.Or(inner.Get("msg").String(), inner.Get("extError.message").String())
+	}
+	if !strings.HasPrefix(msg, "a message has empty content") {
+		return ""
+	}
+	if badRequest(status) || status == 503 && (inner.Get("extError.StatusCode").Int() == 400 ||
+		inner.Get("extError.type").String() == "invalid_request_error" || inner.Get("retry_policy.retry").Type == gjson.False) {
+		return msg
+	}
+	return ""
+}
+
+func emptyAssistantRefused(model string) string { return "empty assistant\x00" + model }
+
+// withoutEmptyAssistants keeps calls, refusals and non-text parts. An
+// assistant's output_text is Chat's text for silentAssistant.
+func withoutEmptyAssistants(body []byte) []byte {
+	return rewriteTopMember(body, "input", func(in []byte) ([]byte, bool) {
+		items, ok := inputList(in)
+		if !ok {
+			return in, false
+		}
+		kept := slices.DeleteFunc(items, func(it json.RawMessage) bool {
+			if string(memberOrNil(it, "role")) != `"assistant"` {
+				return false
+			}
+			var m map[string]any
+			if decodeJSONView(it, &m) != nil || m["type"] != nil && m["type"] != "message" {
+				return false
+			}
+			parts, _ := m["content"].([]any)
+			for _, part := range parts {
+				if p, ok := part.(map[string]any); ok && p["type"] == "output_text" {
+					p["type"] = "text"
+				}
+			}
+			return silentAssistant(m)
+		})
+		if len(kept) == len(items) {
+			return in, false
+		}
+		out, err := marshalPlain(kept)
+		return out, err == nil
+	})
+}
+
 // refusesInput is a 400 refusing a Responses request over its input: the
 // error's param is the input, as OpenAI's own is for an item it can't find
 // and a relay in front of it passes on with a message of its own ("bad

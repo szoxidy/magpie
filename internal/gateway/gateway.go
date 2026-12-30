@@ -10702,6 +10702,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// Ark takes web_search in the shape its docs give, and only the include
 		// values it knows (search_ark.go)
 		body = forArkSearch(p, body)
+		if !s.fits(p.ID, emptyAssistantRefused(model), proto) {
+			body = withoutEmptyAssistants(body)
+		}
 		if replay {
 			// its reasoning goes back as text, never left out: DeepSeek
 			// refuses a request without it (#1104); a step given magpie's
@@ -11301,10 +11304,38 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// extra_forbidden for OpenCode's store, #393) is asked again without
 	// the optional ones it named, and not sent them again once that works
 	var refused []string
-	for proto != provider.Anthropic && badRequest(res.StatusCode) {
+	for proto != provider.Anthropic && (badRequest(res.StatusCode) || proto == provider.Responses && res.StatusCode == 503) {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		res.Body.Close()
 		res.Body = io.NopCloser(bytes.NewReader(b))
+		if proto == provider.Responses {
+			if msg := kimiEmptyInput(res.StatusCode, b); msg != "" {
+				// Kimi translates both shapes into empty messages. Learn
+				// only the changes the relay actually takes (#11926).
+				nb := withoutEmptyAssistants(body)
+				if !bytes.Equal(nb, body) {
+					refused = append(refused, emptyAssistantRefused(model))
+				}
+				if !must {
+					if clean := withoutBareReasoning(nb); !bytes.Equal(clean, nb) {
+						refused = append(refused, bareReasoningRefused(model))
+						nb = clean
+					}
+				}
+				if bytes.Equal(nb, body) {
+					msg = nameOnce(p, msg)
+					return writeErrorSaid(w, proto, 400, msg, "invalid_prompt", "input"), msg, true
+				}
+				body = nb
+				if res, err = s.forward(r.Context(), p, proto, model, path, p.Prepare(body), r.Header); err != nil {
+					return writeForwardDone(w, proto, p, err)
+				}
+				continue
+			}
+			if !badRequest(res.StatusCode) {
+				break
+			}
+		}
 		if searchAsSent && searchRefusal(res.StatusCode, b) {
 			// a client's tool search turned away where it went as it came
 			// (searchesAsSent): asked once more with it as a function, and

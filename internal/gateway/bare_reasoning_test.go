@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -22,6 +23,7 @@ import (
 // status set, every request gets that error instead.
 type relayUpstream struct {
 	mu      sync.Mutex
+	kimi    bool
 	refuse  bool
 	expired bool
 	status  int
@@ -38,6 +40,11 @@ func (u *relayUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.inputs = append(u.inputs, q.Input)
 	u.mu.Unlock()
+	if u.kimi && len(q.Input) == 6 {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, kimiEmpty)
+		return
+	}
 	if u.status != 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(u.status)
@@ -102,7 +109,7 @@ func saveRelay(t *testing.T, u *relayUpstream) {
 	t.Helper()
 	srv := httptest.NewServer(u)
 	t.Cleanup(srv.Close)
-	if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Key: "k", Models: []string{"gpt-5.4"}, Responses: srv.URL + "/v1"}); err != nil {
+	if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Key: "k", Models: []string{"gpt-5.4", "kimi-k3.2-flash"}, Responses: srv.URL + "/v1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -265,6 +272,79 @@ func TestBareReasoningKeptOverAnotherRefusal(t *testing.T) {
 	}
 	if got := u.asked(); len(got) != 1 || len(reasoningIDs(got[0])) != 3 {
 		t.Fatalf("asked %d times, reasoning %v", len(got), reasoningIDs(got[0]))
+	}
+}
+
+// Kimi reports a bad conversation inside a relay's 503 (#11926).
+const kimiEmpty = `{"error":{"message":"{\"code\":11151,\"msg\":\"a message has empty content, please check the conversation history and retry\",\"retry_policy\":{\"retry\":false},\"extError\":{\"code\":\"400001\",\"param\":\"\",\"type\":\"invalid_request_error\",\"StatusCode\":400}}","type":"server_error","code":11151}}`
+
+func TestKimiEmptyHistory(t *testing.T) {
+	for _, item := range []string{
+		`{"type":"reasoning","summary":[{"type":"summary_text","text":"thinking..."}]}`,
+		`{"type":"message","role":"assistant","content":[]}`,
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":""}]}`,
+		`{"role":"assistant","content":""}`,
+		`{"type":"message","role":"assistant"}`,
+	} {
+		t.Run(item, func(t *testing.T) {
+			fresh(t)
+			u := &relayUpstream{kimi: true}
+			saveRelay(t, u)
+			s := New()
+			body := `{"model":"relay/kimi-k3.2-flash","stream":true,"store":false,"input":[{"role":"user","content":"hi"},` + item + `,{"type":"reasoning","encrypted_content":"sealed","summary":[]},{"type":"custom_tool_call","name":"exec","call_id":"call_1","input":"text(1)"},{"type":"custom_tool_call_output","call_id":"call_1","output":"1"},{"role":"user","content":"reply ok"}]}`
+			for range 2 {
+				rec := codexPostTo(s, body)
+				if rec.Code != 200 || !strings.Contains(rec.Body.String(), "SUMMARY") {
+					t.Fatalf("%d %s", rec.Code, rec.Body)
+				}
+			}
+			got := u.asked()
+			if len(got) != 3 || len(got[0]) != 6 {
+				t.Fatalf("asks: %v", got)
+			}
+			for _, input := range got[1:] {
+				if len(input) != 5 || input[1]["encrypted_content"] != "sealed" || input[2]["type"] != "custom_tool_call" || input[3]["type"] != "custom_tool_call_output" {
+					t.Fatalf("repaired input: %v", input)
+				}
+			}
+		})
+	}
+}
+
+func TestKimiEmptyHistoryStillRefused(t *testing.T) {
+	fresh(t)
+	u := &relayUpstream{status: 503, errMsg: kimiEmpty}
+	saveRelay(t, u)
+	rec := codexPostTo(New(), `{"model":"relay/kimi-k3.2-flash","stream":true,"input":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid_request_error") || len(u.asked()) != 1 {
+		t.Fatalf("%d asks, %d %s", len(u.asked()), rec.Code, rec.Body)
+	}
+}
+
+func TestKimiEmptyHistoryAfterKeepalive(t *testing.T) {
+	quietFast(t)
+	fresh(t)
+	heard, hang := make(chan struct{}), make(chan struct{})
+	up := &scripted{hang: hang, replies: []reply{{503, "application/json", kimiEmpty}}}
+	scriptedOn(t, "relay", provider.Responses, up)
+	go func() {
+		select {
+		case <-heard:
+		case <-time.After(5 * time.Second):
+		}
+		close(hang)
+	}()
+	status, _, body := askCodexStream(t, New(), "relay/m", codexUA, heard)
+	if status != 200 || failedCode(body) != "invalid_prompt" || up.n != 1 {
+		t.Fatalf("%d asks, %d %s", up.n, status, body)
+	}
+}
+
+func TestKimiEmptyInput(t *testing.T) {
+	const plain = `{"error":{"code":"11151","message":"a message has empty content"}}`
+	if kimiEmptyInput(400, []byte(plain)) == "" || kimiEmptyInput(503, []byte(plain)) != "" ||
+		kimiEmptyInput(503, []byte(strings.ReplaceAll(kimiEmpty, "11151", "12345"))) != "" {
+		t.Fatal("only a request refusal over an empty message should change a 503")
 	}
 }
 
