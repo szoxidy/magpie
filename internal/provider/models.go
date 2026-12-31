@@ -2325,7 +2325,10 @@ func (p *Provider) exposedOf(avail []catalog.Model) []catalog.Model {
 		}
 		return out
 	}
-	picks := p.Models
+	// Judge what was left unticked by the saved picks, as the editor
+	// does. A pick the account's list dropped since wasn't left out
+	// by the user (#11972).
+	picks := p.PicksOf(avail)
 	if _, _, ok := p.live(); ok && p.listBinds() {
 		// A Copilot account is served what its list offers it, less what
 		// it was refused: a pick its list doesn't have (#371: gpt-6-luna,
@@ -2337,6 +2340,12 @@ func (p *Provider) exposedOf(avail []catalog.Model) []catalog.Model {
 		// user typed in while the list lacked it is offered (ByHand), and
 		// so is one the list still has but hides (keptPick).
 		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { _, ok := at[id]; return !ok && !p.keptPick(id) })
+		// When ChatGPT drops the last pick, don't fall through to its
+		// whole list and serve models the user explicitly left out.
+		// Older picks with no record of the list keep their fallback.
+		if p.Account.listedOnly && len(p.PickedFrom) > 0 && len(p.Models) > 0 && len(picks) == 0 && len(p.Match) == 0 {
+			return nil
+		}
 	} else if p.Account != nil && p.Account.unusable != nil {
 		// with no list fetched, a pick the account can't be served (a
 		// ZCode Start Plan account's GLM-5.3) is left out all the same
@@ -2345,9 +2354,6 @@ func (p *Provider) exposedOf(avail []catalog.Model) []catalog.Model {
 	if len(picks) > 0 || len(p.Match) > 0 {
 		// with patterns (Match), the models they match after the picks,
 		// none when they match none: never the vendor's list
-		if len(picks) > 0 {
-			picks = p.withNewlyListed(picks, avail)
-		}
 		if len(p.Match) > 0 {
 			matched := p.MatchedOf(avail, picks)
 			if p.Account != nil && p.Account.unusable != nil {

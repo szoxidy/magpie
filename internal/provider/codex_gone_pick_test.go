@@ -11,6 +11,58 @@ import (
 	"time"
 )
 
+// ChatGPT dropping a pick isn't the user unticking it (#11972). A new
+// model beside all the picks stays both in the editor and on the gateway.
+func TestNewlyListedStaysWhenAnOldPickIsDropped(t *testing.T) {
+	const old, kept, added = "gpt-5.6-sol", "gpt-6-sol", "gpt-6.3-astra"
+	list := codexListing(t, old, kept)
+	pickCodex(t, []string{old, kept}, nil)
+	check := func(want ...string) {
+		t.Helper()
+		p := providerNow(t, "codex")
+		if got := modelIDs(p.Exposed()); !slices.Equal(got, want) {
+			t.Errorf("offered %v, want %v", got, want)
+		}
+		if got := p.Picks(); !slices.Equal(got, []string{added, old, kept}) {
+			t.Errorf("editor picks %v", got)
+		}
+		if _, _, out := Unticked("codex/" + added); out {
+			t.Errorf("gateway refuses %s as unticked", added)
+		}
+	}
+	list(old, kept, added)
+	check(added, old, kept)
+	list(kept, added)
+	check(added, kept)
+	list(old, kept, added)
+	check(added, old, kept)
+}
+
+func TestDroppedPickDoesNotUndoAnUntick(t *testing.T) {
+	const old, kept, out, added = "gpt-5.6-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6.3-astra"
+	list := codexListing(t, old, kept, out)
+	pickCodex(t, []string{old, kept, out}, nil)
+	pickCodex(t, []string{old, kept}, nil)
+	list(kept, out, added)
+	p := providerNow(t, "codex")
+	if got := modelIDs(p.Exposed()); !slices.Equal(got, []string{kept}) {
+		t.Errorf("partial picks offered %v", got)
+	}
+	if got := p.Picks(); !slices.Equal(got, []string{old, kept}) {
+		t.Errorf("partial editor picks %v", got)
+	}
+	for _, id := range []string{out, added} {
+		if _, _, unticked := Unticked("codex/" + id); !unticked {
+			t.Errorf("gateway accepts %s", id)
+		}
+	}
+	// Even if the last pick leaves, the list still has the one unticked.
+	list(out, added)
+	if got := modelIDs(providerNow(t, "codex").Exposed()); len(got) != 0 {
+		t.Errorf("with both picks gone, offered %v", got)
+	}
+}
+
 // #4772: the owner picked Codex's models while ChatGPT listed gpt-5.5.
 // ChatGPT then stopped listing it on Plus and Pro alike, and its backend
 // answers every request for it 400 "The 'gpt-5.5' model is not supported
