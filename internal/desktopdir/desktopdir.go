@@ -217,7 +217,7 @@ func lastRun(dirs ...string) time.Time {
 // local (%LOCALAPPDATA%): Packages\Claude_<publisher id>, or the Store's
 // Packages\AnthropicPBC.Claude_<publisher id> (Desktop 2.31226 knows both
 // families, Claude_pzs8sxrjxfjjc and AnthropicPBC.Claude_fnn82j28hfe8t),
-// the one Desktop has run in first, else the first there is. The publisher
+// the one Desktop ran in last, first by name on a tie. The publisher
 // id is not assumed: it is the one of whoever signed the package.
 func packageDir(local string) string {
 	var found []string
@@ -235,12 +235,15 @@ func packageDir(local string) string {
 		return ""
 	}
 	sort.Strings(dirs)
+	best := dirs[0]
+	var latest time.Time
 	for _, d := range dirs {
-		if !lastRun(filepath.Join(d, "Roaming", "Claude"), filepath.Join(d, "Local", "Claude-3p")).IsZero() {
-			return d
+		ran := lastRun(filepath.Join(d, "Roaming", "Claude"), filepath.Join(d, "Local", "Claude-3p"))
+		if ran.After(latest) {
+			best, latest = d, ran
 		}
 	}
-	return dirs[0]
+	return best
 }
 
 // windowsDir is %LOCALAPPDATA%\Claude (or Claude-3p), else the first folder

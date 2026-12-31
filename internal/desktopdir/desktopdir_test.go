@@ -102,6 +102,42 @@ func TestFindWindowsClassic(t *testing.T) {
 	}
 }
 
+func TestFindLastMSIX(t *testing.T) {
+	home := t.TempDir()
+	packages := filepath.Join(home, "AppData", "Local", "Packages")
+	store := filepath.Join(packages, "AnthropicPBC.Claude_store", "LocalCache")
+	setup := filepath.Join(packages, "Claude_setup", "LocalCache")
+	for _, dir := range []string{setup, store} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when, want string) {
+		t.Helper()
+		if got := Find("windows", home, env(nil)); got.Package != want {
+			t.Errorf("%s: got %q, want %q", when, got.Package, want)
+		}
+	}
+	check("neither used", store)
+	first := time.Unix(1700000000, 0)
+	storeData := filepath.Join(store, "Roaming", "Claude")
+	setupData := filepath.Join(setup, "Roaming", "Claude")
+	ran(t, storeData, first)
+	ran(t, setupData, first.Add(2*time.Hour))
+	check("setup newer", setup)
+	ran(t, storeData, first.Add(2*time.Hour))
+	check("tie", store)
+	ran(t, setupData, first)
+	check("Store newer", store)
+	ran(t, filepath.Join(setup, "Local", "Claude-3p"), first.Add(4*time.Hour))
+	ran(t, filepath.Join(home, "AppData", "Roaming", "Claude"), first.Add(3*time.Hour))
+	check("setup 3p newer than classic and Store", setup)
+	ran(t, filepath.Join(home, "AppData", "Roaming", "Claude"), first.Add(5*time.Hour))
+	if sets := Sets("windows", home, env(nil)); len(sets) != 2 || sets[0].Package != "" || sets[1].Package != setup {
+		t.Errorf("classic newer: %+v", sets)
+	}
+}
+
 // macOS and Linux have one Claude folder for both, and no package.
 func TestFindOthers(t *testing.T) {
 	home := t.TempDir()
