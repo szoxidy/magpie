@@ -124,8 +124,13 @@ func chatEffort(c *cRequest) string {
 		Type   string `json:"type"`
 		Budget int    `json:"budget_tokens"`
 	}
-	if len(c.Thinking) > 0 && decodeJSON(c.Thinking, &th) == nil && th.Type == "enabled" {
-		return effortOfBudget(th.Budget)
+	if len(c.Thinking) > 0 && decodeJSON(c.Thinking, &th) == nil {
+		if th.Type == "enabled" {
+			return effortOfBudget(th.Budget)
+		}
+		if th.Type == "disabled" {
+			return "none"
+		}
 	}
 	return ""
 }

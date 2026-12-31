@@ -5418,6 +5418,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	}
 	tierAsked := bodyTier(from, body)        // the service tier the client asked for (#1784)
 	effortAsked := requestEffort(from, body) // as the body asked it, for the route and its row
+	// Alma turns thinking off on Chat with thinking.type=disabled alone (#11979).
+	// An explicit effort the client named still takes precedence.
+	chatOff := from == provider.Chat && effortAsked == "" && chatThinkingDisabled(body)
+	if chatOff {
+		effortAsked = "none"
+	}
 	tr := s.trace.beginFor(r, Route{turn: turn, dirOf: dirOf(from, plain), tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, call.Agent), TitleLink: link, Pinned: pinnedName(pin), Time: start, Agent: call.Agent, Session: sessionOf(r.Header), Conv: convOfBy(r.Header, call.Agent, plain, convID), LastConvs: dshLastConvs(call.Agent, body), ParentSession: titleParentSession(r.Header, metadata, call.Kind), Kind: call.Kind, For: call.For, Model: call.Model, Effort: effortAsked, Tier: tierAsked, Provider: p.ID, Group: group, Rule: hit, Dynamic: dyn.decision, Nested: nested, SealedTask: sealedTask, LeadAccount: leadAccount, Compaction: compactionWho(checkpoint), Subagent: subagent, Moved: moved, SubagentEffort: subagentEffort, Sub: subOf(r.Header), SubagentID: subagentID, Affinity: shown, Order: pl.order, Left: append(slices.Clip(pl.left), smallW...)})
 	if watched != nil {
 		watched.routeID = tr.ID
@@ -6487,6 +6493,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			skipped = append(skipped, c.label()+": "+hint)
 			continue
 		}
+		// Translate Chat thinking.type=disabled to reasoning_effort=none for
+		// members that take an effort instead of the native thinking switch
+		// (plugins, cross-protocol translations, and effort-capable Chat relays).
+		// Native thinking-switch vendors (DeepSeek, Kimi, Ark, Zhipu) and Chat
+		// vendors that don't list "none" keep the original switch (#11979).
+		if chatOff && !chatTakesThinkingSwitch(c.p) && (c.p.PluginProvider() != "" || c.p.Base(provider.Chat) == "" || slices.Contains(c.p.Efforts(c.model), "none")) {
+			top := &tidyTop{drop: []string{"thinking"}}
+			top.put("reasoning_effort", []byte(`"none"`))
+			if b, ok := tidyBody(attemptBody, top, false); ok {
+				attemptBody = b
+			}
+		}
 		// a group tells agents the longest reply a member of it gives
 		// (groupEntries); each member is asked for no more than its own.
 		// Outside a group only the user's own Max output lowers a request
@@ -6565,6 +6583,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			if in == "" {
 				in = withinLevels(askedLevel(from, attemptBody), levels)
+			}
+			if in == "" && chatOff && chatThinkingDisabled(attemptBody) {
+				in = withinLevels("none", levels)
 			}
 			if to, ok := mappedLevel(c.effortMap, in); ok {
 				mappedFrom, mapped = in, to
@@ -6659,6 +6680,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		// the reasoning the model is asked for, whoever chose it
 		sent = sentEffort(from, attemptBody, c.p, c.model)
+		if sent == "" && chatOff && !quiet && chatThinkingDisabled(attemptBody) {
+			sent = "none"
+		}
 		if !takesEffort(&c, sent) {
 			if j := effortMate(cands[i+1:], &c, sent); j >= 0 {
 				// its plan doesn't take this level, which another account
@@ -16500,11 +16524,40 @@ func withBodyEffort(proto provider.Protocol, body []byte, effort string) []byte 
 	return body
 }
 
+// chatThinkingDisabled reports whether a Chat body asks to turn thinking off
+// via top-level thinking: {"type":"disabled"} with no explicit reasoning effort.
+func chatThinkingDisabled(body []byte) bool {
+	return bodyHas(body, `"disabled"`) &&
+		topGet(body, "thinking").Get("type").Str == "disabled" &&
+		!topGet(body, "reasoning_effort").Exists() &&
+		!topGet(body, "reasoning").Get("effort").Exists() &&
+		!topGet(body, "output_config").Get("effort").Exists()
+}
+
+// chatTakesThinkingSwitch reports whether p's Chat Completions upstream reads
+// the native thinking: {"type":"disabled"} switch directly.
+func chatTakesThinkingSwitch(p provider.Provider) bool {
+	if p.PluginProvider() != "" || p.Base(provider.Chat) == "" {
+		return false
+	}
+	host := p.VendorHost()
+	preset := p.VendorPreset()
+	return host == deepseekHost || preset == "deepseek" ||
+		isKimi(p, provider.Chat) ||
+		host == arkHost || strings.HasPrefix(preset, "volcengine") || strings.HasPrefix(preset, "ark") || strings.HasPrefix(preset, "doubao") ||
+		strings.HasSuffix(host, "bigmodel.cn") || host == "api.z.ai" || strings.HasPrefix(preset, "zhipu") || strings.HasPrefix(preset, "glm")
+}
+
 // withChatEffort asks a Chat request for effort in the place bodyEffort
 // reads its level from, so a body never names two: reasoning.effort or
 // output_config.effort where the client named it there alone, else
 // reasoning_effort.
 func withChatEffort(body []byte, effort string) []byte {
+	// A fixed level or a retry turning reasoning back on replaces a
+	// thinking.type=disabled switch so DeepSeek/Kimi don't stay off.
+	if effort != "none" && topGet(body, "thinking").Get("type").Str == "disabled" {
+		body = withoutFields(body, "thinking")
+	}
 	var v struct {
 		ReasoningEffort string         `json:"reasoning_effort"`
 		Reasoning       map[string]any `json:"reasoning"`
@@ -16540,6 +16593,10 @@ func withoutReasoningOff(body []byte) ([]byte, bool) {
 	var effort string
 	if decodeJSON(fields["reasoning_effort"], &effort) == nil && strings.EqualFold(effort, "none") {
 		delete(fields, "reasoning_effort")
+		changed = true
+	}
+	if gjson.GetBytes(fields["thinking"], "type").Str == "disabled" {
+		delete(fields, "thinking")
 		changed = true
 	}
 	var reasoning map[string]json.RawMessage
