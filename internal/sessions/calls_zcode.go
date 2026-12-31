@@ -78,7 +78,7 @@ func readZCodeCalls(f file) (*callFile, bool) {
 	var msgs [][]byte
 	var copies []bool
 	if !withOCCallDB(path, func(db *sql.DB) {
-		var store ocStore = zcDB{ocDB{db}}
+		var store ocStore = zcDB{ocDB: ocDB{db}}
 		if ocHasTable(db, "session_v2") {
 			var n int
 			if db.QueryRow(`SELECT COUNT(*) FROM session_v2 WHERE id = ?`, sid).Scan(&n) == nil && n > 0 {

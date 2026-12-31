@@ -12,7 +12,7 @@ import (
 // join over a large database took ~20s.
 //
 // mu is held by Titles, as openDB's handles expect.
-func zcodeTitleFiles() []file {
+func zcodeTitleFiles(tasks func() map[string]zcodeTask) []file {
 	if !Reads("zcode") {
 		return nil
 	}
@@ -29,6 +29,7 @@ func zcodeTitleFiles() []file {
 		return nil
 	}
 	defer rows.Close()
+	store := zcDB{ocDB{db}, tasks()}
 	parent := map[string]string{}
 	var out []file
 	for rows.Next() {
@@ -38,11 +39,11 @@ func zcodeTitleFiles() []file {
 			continue
 		}
 		parent[id] = par
-		if t, ok := zcodeTaskOf(id); ok { // a rename in the app is no change to the CLI's rows
+		if t, ok := store.tasks[id]; ok { // a rename in the app is no change to the CLI's rows
 			updated = max(updated, t.updated)
 		}
 		out = append(out, file{agent: "zcode", path: path + "#" + id, mod: modOf(ms(updated)),
-			more: &fileMore{sid: id, oc: zcDB{ocDB{db}}}})
+			more: &fileMore{sid: id, oc: store}})
 	}
 	return ocRoots(out, parent)
 }

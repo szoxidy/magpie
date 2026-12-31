@@ -3,8 +3,6 @@ package sessions
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -68,18 +66,14 @@ func openCodeCallFiles() []file {
 // not only the latest.
 const ocCallSize = "COUNT(m.id) + COALESCE(SUM(m.time_updated), 0)"
 
-// ocStamp is what tells OpenCode's database changed: it and its WAL's sizes
-// and times.
+// ocStamp names the database as well as its contents. A listing made
+// within the write's tick must be read again even after it settles.
 func ocStamp(path string) string {
-	var b strings.Builder
-	for _, p := range []string{path, path + "-wal"} {
-		if fi, err := os.Stat(p); err == nil {
-			fmt.Fprintf(&b, "%d:%d;", fi.Size(), fi.ModTime().UnixNano())
-		} else {
-			b.WriteString("-;")
-		}
+	stamp, fresh, ok := sqliteStamp(path)
+	if !ok || fresh {
+		return ""
 	}
-	return path + "|" + b.String()
+	return path + "|" + stamp
 }
 
 // ocCallDBs are the databases open for reading calls: a source is read on

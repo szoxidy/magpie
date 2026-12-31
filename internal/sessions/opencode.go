@@ -314,7 +314,7 @@ func openCodeDBFiles(agent, path string) []file {
 func openCodeDBFilesIn(agent, path string, db *sql.DB, size string) []file {
 	var store ocStore = ocDB{db}
 	if agent == "zcode" {
-		store = zcDB{ocDB{db}}
+		store = zcDB{ocDB{db}, zcodeTaskIndex()}
 	}
 	q := `SELECT s.id, COALESCE(s.parent_id, ''), s.time_updated, ` + size + `, COALESCE(MAX(m.time_updated), 0)
 		FROM %s s LEFT JOIN %s m ON m.session_id = s.id %s GROUP BY s.id`
@@ -350,8 +350,8 @@ func ocDBRows(db *sql.DB, query, agent, path string, store ocStore, parent map[s
 			continue
 		}
 		parent[id] = par
-		if agent == "zcode" { // a rename in the app is no change to the CLI's rows
-			if t, ok := zcodeTaskOf(id); ok {
+		if z, ok := store.(zcDB); ok { // a rename in the app is no change to the CLI's rows
+			if t, ok := z.tasks[id]; ok {
 				updated = max(updated, t.updated)
 			}
 		}

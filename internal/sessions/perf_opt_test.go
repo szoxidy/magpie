@@ -204,7 +204,7 @@ func BenchmarkZCodeTitleStamps(b *testing.B) {
 			tx.Exec(`INSERT INTO message VALUES(?, ?, ?, '{}')`, fmt.Sprintf("m_%d_%d", i, j), sid, int64(1700000000000+j*1000))
 		}
 		key := "zcode:" + sid
-		files[i] = file{agent: "zcode", key: key, path: p + "#" + sid, mod: modOf(ms(1700000000000)), more: &fileMore{sid: sid, oc: zcDB{ocDB{db}}}}
+		files[i] = file{agent: "zcode", key: key, path: p + "#" + sid, mod: modOf(ms(1700000000000)), more: &fileMore{sid: sid, oc: zcDB{ocDB: ocDB{db}}}}
 		want[key] = true
 	}
 	tx.Commit()
@@ -238,7 +238,7 @@ func BenchmarkZCodeTranscriptRows(b *testing.B) {
 		tx.Exec(`INSERT INTO part VALUES(?, ?, 2, ?)`, "p2_"+mid, mid, fmt.Sprintf(`{"type":"text","text":"message %d second part"}`, i))
 	}
 	tx.Commit()
-	zc := zcDB{ocDB{db}}
+	zc := zcDB{ocDB: ocDB{db}}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {

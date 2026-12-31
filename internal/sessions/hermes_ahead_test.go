@@ -107,6 +107,9 @@ func TestHermesReadKeepsNobodyWaiting(t *testing.T) {
 // An unchanged store isn't read again, a changed one is, and callers that
 // came before a read share it though Hermes wrote during it.
 func TestHermesReadIsShared(t *testing.T) {
+	// These reads test reuse once the write's tick has passed.
+	stampNow = func() time.Time { return time.Now().Add(time.Hour) }
+	t.Cleanup(func() { stampNow = time.Now })
 	setup(t)
 	root := filepath.Join(t.TempDir(), "hermes")
 	t.Setenv("HERMES_HOME", root)

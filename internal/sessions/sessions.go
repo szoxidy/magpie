@@ -1191,7 +1191,9 @@ func FullPasses() int64 { return fullPasses.Load() }
 // allFilesForTitles is allFiles with ZCode's sessions listed from their own
 // rows alone: a name poll needs titles, not every message counted
 // (zcodeFiles joins them for a session's size and last activity).
-func allFilesForTitles() []file { return allFilesWith(&allKept[1], zcodeTitleFiles) }
+func allFilesForTitles(tasks func() map[string]zcodeTask) []file {
+	return allFilesWith(&allKept[1], func() []file { return zcodeTitleFiles(tasks) })
+}
 
 func allFilesWith(kept *filesKept, zcode func() []file) []file {
 	if filesHook != nil {
@@ -3638,6 +3640,7 @@ func Titles(keys []string) map[string]string {
 	if len(keys) == 0 {
 		return out
 	}
+	tasks := sync.OnceValue(zcodeTaskIndex)
 	// A ZCode session the CLI database has no row for (the app keeps its
 	// tasks in an index of its own) is still named as the app names it.
 	defer func() {
@@ -3646,7 +3649,7 @@ func Titles(keys []string) map[string]string {
 				continue
 			}
 			if agent, id, ok := strings.Cut(k, ":"); ok && agent == "zcode" {
-				if t, ok := zcodeTaskOf("sess_" + zcodeBareID(id)); ok && title(t.title) != "" && !ocDefaultTitle(title(t.title)) {
+				if t, ok := tasks()["sess_"+zcodeBareID(id)]; ok && title(t.title) != "" && !ocDefaultTitle(title(t.title)) {
 					out[k] = t.title
 				}
 			}
@@ -3703,7 +3706,7 @@ func Titles(keys []string) map[string]string {
 	defer mu.Unlock()
 	loadCache()
 	defer useDBs()()
-	files := allFilesForTitles()
+	files := allFilesForTitles(tasks)
 	// ZCode files a subagent as sess_subagent_agent_<id> and a fork as
 	// sess_<id> with the parent's id in parent_id; ocRoots files both under
 	// the parent session's key. A request names either by its own id, so its

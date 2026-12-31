@@ -87,9 +87,18 @@ type hermesDB struct {
 	revision                  string
 }
 
+// A fresh revision can pass a read from readHermesAhead to the lister
+// under the locks, but cannot stand for the next listing.
+const freshRevision = "fresh"
+
+func sameRevision(a, b string) bool {
+	return a != "" && a != freshRevision && a == b
+}
+
 // WAL writes do not touch the main database file. Include both files in the
 // cache identity, including WAL removal or truncation after a checkpoint.
 func hermesRevision(path string) string {
+	now := stampNow()
 	var parts []string
 	for _, p := range []string{path, path + "-wal"} {
 		info, err := os.Stat(p)
@@ -105,6 +114,9 @@ func hermesRevision(path string) string {
 			// open leaves behind while the app is shut moved it once
 			parts = append(parts, "absent")
 			continue
+		}
+		if now.Sub(info.ModTime()) < stampSettled {
+			return freshRevision
 		}
 		parts = append(parts, strconv.FormatInt(info.Size(), 10), strconv.FormatInt(info.ModTime().UnixNano(), 10))
 	}
@@ -139,7 +151,7 @@ func hermesHeldOf(path, revision string) (l hermesListing, stands bool) {
 	hermesHeld.Lock()
 	defer hermesHeld.Unlock()
 	l, ok := hermesHeld.stores[path]
-	if !ok || l.revision != revision {
+	if !ok || !sameRevision(revision, l.revision) {
 		return l, false
 	}
 	l.stood = time.Now()

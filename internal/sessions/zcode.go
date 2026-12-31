@@ -62,12 +62,15 @@ func zcodeFileOf(s Session) (file, bool) {
 	if db.QueryRow(`SELECT COUNT(*) FROM session WHERE id = ?`, s.ID).Scan(&n) != nil || n == 0 {
 		return file{}, false
 	}
-	return file{agent: "zcode", path: s.Path, more: &fileMore{sid: s.ID, oc: zcDB{ocDB{db}}}}, true
+	return file{agent: "zcode", path: s.Path, more: &fileMore{sid: s.ID, oc: zcDB{ocDB{db}, zcodeTaskIndex()}}}, true
 }
 
 // zcDB is ZCode's database: OpenCode's, with a session's title its own only
 // when it was not the default one.
-type zcDB struct{ ocDB }
+type zcDB struct {
+	ocDB
+	tasks map[string]zcodeTask
+}
 
 func (s zcDB) info(sid string) (ocInfo, bool) {
 	var i ocInfo
@@ -78,7 +81,7 @@ func (s zcDB) info(sid string) (ocInfo, bool) {
 		i.Title = ""
 	}
 	// the name the app shows, when it has one
-	if t, ok := zcodeTaskOf(sid); ok && title(t.title) != "" && !ocDefaultTitle(title(t.title)) {
+	if t, ok := s.tasks[sid]; ok && title(t.title) != "" && !ocDefaultTitle(title(t.title)) {
 		i.Title = t.title
 	}
 	return i, err == nil

@@ -115,7 +115,7 @@ func almaFiles() []file {
 	if db == nil {
 		return nil
 	}
-	if k := almaKept.Load(); k != nil && rev != "" && k.path == path && k.rev == rev {
+	if k := almaKept.Load(); k != nil && k.path == path && sameRevision(rev, k.rev) {
 		k.st.db.Store(db)
 		return k.files
 	}

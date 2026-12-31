@@ -3,7 +3,6 @@ package sessions
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 
 	"github.com/yetone/magpie/internal/appdir"
@@ -38,37 +37,42 @@ func zcodeTasksPath() string {
 	return filepath.Join(appdir.ZCodeDataIn(appdir.ZCodeHome(home)), ".zcode", "v2", "tasks-index.sqlite")
 }
 
-// zcodeTaskOf is the app's task for a session id, read again only when the
-// index or its write-ahead log changed. An index that can't be read names
-// nothing: the last good read stays.
-func zcodeTaskOf(sid string) (zcodeTask, bool) {
+// zcodeTaskIndex is one snapshot for a whole listing, including the
+// lookups of individual titles. A failed read keeps the last good index
+// at this path.
+func zcodeTaskIndex() map[string]zcodeTask {
 	path := zcodeTasksPath()
 	if path == "" {
-		return zcodeTask{}, false
-	}
-	stamp := ""
-	for _, p := range []string{path, path + "-wal"} {
-		if fi, err := os.Stat(p); err == nil {
-			stamp += fi.ModTime().String() + "/" + strconv.FormatInt(fi.Size(), 10) + ";"
-		}
+		return nil
 	}
 	zcodeTasks.Lock()
 	defer zcodeTasks.Unlock()
-	if zcodeTasks.path != path || zcodeTasks.stamp != stamp {
+	stamp, fresh, ok := sqliteStamp(path)
+	if zcodeTasks.path != path {
+		zcodeTasks.path, zcodeTasks.stamp, zcodeTasks.byID = path, "", nil
+	}
+	if !ok {
+		zcodeTasks.stamp = ""
+	} else if zcodeTasks.stamp != stamp {
 		if m, ok := readZCodeTasks(path); ok {
 			zcodeTasks.byID = m
-		} else if zcodeTasks.path != path {
-			zcodeTasks.byID = nil
+			if fresh {
+				stamp = "" // read again, even if no later write shows
+			}
+			zcodeTasks.stamp = stamp
 		}
-		zcodeTasks.path, zcodeTasks.stamp = path, stamp
 	}
-	t, ok := zcodeTasks.byID[sid]
-	return t, ok
+	return zcodeTasks.byID
 }
+
+var zcodeTasksReadHook func()
 
 func readZCodeTasks(path string) (map[string]zcodeTask, bool) {
 	if !fileExists(path) {
 		return nil, false
+	}
+	if zcodeTasksReadHook != nil {
+		zcodeTasksReadHook()
 	}
 	db, err := provider.OpenReadOnly(path)
 	if err != nil {

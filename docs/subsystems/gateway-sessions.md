@@ -800,11 +800,18 @@ and `listCCFiles` leaves such a session and its sub-agents' files out of
 every listing: calls, the ledger, the Sessions page, traces and WSL.
 Verification: `TestBridgeSessionsAreNotLocal`.
 
+OpenCode, ZCode and Devin call listings and the Hermes, Alma and Dim
+session listings read a SQLite database again if the database or its WAL
+was less than two seconds old at the previous read. A write in that tick
+can leave both size and time unchanged. Hermes still shares its read
+before the listing locks. See `TestListingsWrittenWithinATick`.
+
 A ZCode session's name is the app's: its task index
 (`v2/tasks-index.sqlite` in the data folder, `tasks.title` by `task_id`,
 the session's id) holds what the app shows and what the user renamed it to,
-and the CLI database's title is a guess or the default. `zcodeTaskOf`
-(`zcode_tasks.go`) overlays it on `zcDB.info`, and the task's `updated_at`
+and the CLI database's title is a guess or the default. `zcodeTaskIndex`
+(`zcode_tasks.go`) reads the same way, once per listing, including
+app-only titles. `zcDB.info` uses that snapshot and the task's `updated_at`
 counts toward the file's time so a rename is read again. Verification:
 `TestZCodeTitleIsTheAppsTaskName`.
 

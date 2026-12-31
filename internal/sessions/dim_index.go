@@ -103,7 +103,7 @@ func dimRevision(path string) string {
 // files are as they were when it was made.
 func dimUnchanged(path, rev string, db *sql.DB) ([]file, bool) {
 	dimIdx.Lock()
-	same := rev != "" && dimIdx.path == path && dimIdx.rev == rev && dimIdx.behind == nil
+	same := dimIdx.path == path && sameRevision(rev, dimIdx.rev) && dimIdx.behind == nil
 	dimIdx.Unlock()
 	if !same {
 		return nil, false

@@ -266,6 +266,9 @@ func TestAlmaChatReadAgainWhenItChanges(t *testing.T) {
 // and a chat in it is read through the connection open now, the one it
 // was listed with being closed when that pass ended.
 func TestAlmaListedAgainOnlyWhenWritten(t *testing.T) {
+	// These reads test reuse once the write's tick has passed.
+	stampNow = func() time.Time { return time.Now().Add(time.Hour) }
+	t.Cleanup(func() { stampNow = time.Now })
 	setup(t)
 	path := almaFixture(t)
 	list := func() []file {

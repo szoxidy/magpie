@@ -244,13 +244,13 @@ func wslOCList(path string) []file {
 	d.Lock()
 	defer d.Unlock()
 	stamp := ocStamp(path)
-	if d.files != nil && (d.stamp == stamp || time.Now().Before(d.next)) {
+	if d.files != nil && (stamp != "" && d.stamp == stamp || time.Now().Before(d.next)) {
 		return slices.Clone(d.files)
 	}
 	if d.files == nil && time.Now().Before(d.next) {
 		return wslOCKept(path)
 	}
-	if d.h != nil && d.h.stamp != stamp {
+	if d.h != nil && (stamp == "" || d.h.stamp != stamp) {
 		defer d.drop()()
 	}
 	h, err := d.use()

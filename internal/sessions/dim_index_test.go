@@ -58,6 +58,9 @@ func dimWhole(t *testing.T, path string) map[string]string {
 
 // dimListedRevs is the listing's size and rev of each session.
 func dimListedRevs() map[string]string {
+	mu.Lock()
+	defer mu.Unlock()
+	defer useDBs()()
 	out := map[string]string{}
 	for _, f := range dimFiles() {
 		out[f.m().sid] = fmt.Sprintf("%d %s", f.size, f.m().rev)
