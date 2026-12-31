@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/yetone/magpie/internal/pii"
 	"github.com/yetone/magpie/internal/redact"
@@ -327,13 +326,12 @@ func TestPrivacyModelFolder(t *testing.T) {
 	}
 	settle := func() privacyModelJSON {
 		t.Helper()
-		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-			if st := do(""); !st.Moving.Moving {
-				return st
-			}
+		pii.WaitForMoveForTest()
+		st := do("")
+		if st.Moving.Moving {
+			t.Fatal("the page still reports a move after it ended")
 		}
-		t.Fatal("the move never ended")
-		return privacyModelJSON{}
+		return st
 	}
 	if st := do(""); st.FolderSet || st.Folder != tilde(def) {
 		t.Fatalf("before: %+v", st)
@@ -403,18 +401,10 @@ func TestPrivacyModelFolderStateIsOneMoment(t *testing.T) {
 		}
 		return st
 	}
-	ended := func() {
-		t.Helper()
-		for end := time.Now().Add(30 * time.Second); pii.MoveState().Moving; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatal("the move never ended")
-			}
-		}
-	}
 	if err := pii.MoveTo(picked); err != nil {
 		t.Fatal(err)
 	}
-	ended()
+	pii.WaitForMoveForTest()
 	if st := get(); !st.FolderSet || st.Folder != tilde(picked) {
 		t.Fatalf("moved: %+v", st)
 	}
@@ -424,7 +414,7 @@ func TestPrivacyModelFolderStateIsOneMoment(t *testing.T) {
 		if err := pii.MoveTo(""); err != nil {
 			t.Fatal(err)
 		}
-		ended()
+		pii.WaitForMoveForTest()
 		return pii.MoveState()
 	}
 	st := get()

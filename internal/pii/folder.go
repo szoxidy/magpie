@@ -78,7 +78,7 @@ func ensureRoot() error {
 // is at.
 var mv struct {
 	mu          sync.Mutex
-	moving      bool
+	finished    chan struct{} // non-nil while a move is under way
 	done, total int64
 	err         string
 	left        string
@@ -98,13 +98,24 @@ type Moving struct {
 func MoveState() Moving {
 	mv.mu.Lock()
 	defer mv.mu.Unlock()
-	return Moving{mv.moving, mv.done, mv.total, mv.err, mv.left}
+	return Moving{mv.finished != nil, mv.done, mv.total, mv.err, mv.left}
 }
 
 func moving() bool {
 	mv.mu.Lock()
 	defer mv.mu.Unlock()
-	return mv.moving
+	return mv.finished != nil
+}
+
+// WaitForMoveForTest waits for the current move to publish its result,
+// including a rollback, before a test reads the folder or removes it.
+func WaitForMoveForTest() {
+	mv.mu.Lock()
+	finished := mv.finished
+	mv.mu.Unlock()
+	if finished != nil {
+		<-finished
+	}
 }
 
 var errMoving = errors.New("the models are being moved to another folder; wait for it to finish")
@@ -173,19 +184,22 @@ func MoveTo(to string) error {
 		return err
 	}
 	mv.mu.Lock()
-	if mv.moving {
+	if mv.finished != nil {
 		mv.mu.Unlock()
 		return errMoving
 	}
-	mv.moving, mv.err, mv.left, mv.done, mv.total = true, "", "", 0, 0
+	mv.finished = make(chan struct{})
+	mv.err, mv.left, mv.done, mv.total = "", "", 0, 0
 	mv.mu.Unlock()
 	go func() {
 		left, err := moveModels(to, [][2]string{{fromPF, filepath.Join(to, pfFolder)}, {fromGuard, filepath.Join(to, guardFolder)}, {fromOCR, filepath.Join(to, ocrFolder)}})
 		mv.mu.Lock()
-		mv.moving, mv.left = false, left
+		mv.left = left
 		if err != nil {
 			mv.err = err.Error()
 		}
+		close(mv.finished)
+		mv.finished = nil
 		mv.mu.Unlock()
 	}()
 	return nil

@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
@@ -42,13 +43,37 @@ func seed(t *testing.T) map[string]string {
 
 func moved(t *testing.T) Moving {
 	t.Helper()
-	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if s := MoveState(); !s.Moving {
-			return s
-		}
+	WaitForMoveForTest()
+	s := MoveState()
+	if s.Moving {
+		t.Fatal("still moving after the wait")
 	}
-	t.Fatal("the move never ended")
-	return Moving{}
+	return s
+}
+
+func holdMove() func() {
+	mv.mu.Lock()
+	mv.finished = make(chan struct{})
+	mv.mu.Unlock()
+	return func() {
+		mv.mu.Lock()
+		close(mv.finished)
+		mv.finished = nil
+		mv.mu.Unlock()
+	}
+}
+
+// A slow disk can hold the last write past a minute. Run that minute on
+// the test clock and make the result available only after it has passed.
+func TestMoveWaitsForTheLastWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		finish := holdMove()
+		go func() {
+			time.Sleep(2 * time.Minute)
+			finish()
+		}()
+		moved(t)
+	})
 }
 
 func read(t *testing.T, p string) string {
@@ -219,10 +244,7 @@ func TestDownloadNeedsItsFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(gone, "..")); !os.IsNotExist(err) {
 		t.Errorf("the folder was made: %v", err)
 	}
-	mv.mu.Lock()
-	mv.moving = true
-	mv.mu.Unlock()
-	defer func() { mv.mu.Lock(); mv.moving = false; mv.mu.Unlock() }()
+	defer holdMove()()
 	if err := Remove(); err != errMoving {
 		t.Errorf("Remove = %v", err)
 	}
