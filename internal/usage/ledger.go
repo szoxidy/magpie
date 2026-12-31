@@ -448,6 +448,10 @@ func gatewayMatches(recs []Record, logs []sessions.Call) map[int]bool {
 }
 
 func gatewayMatchesDetails(recs []Record, logs []sessions.Call) (map[int]bool, map[int]int, map[int]string, map[int]*bool) {
+	return gatewayMatchesIn(recs, logs, nil, time.Time{}, time.Time{})
+}
+
+func gatewayMatchesIn(recs []Record, logs []sessions.Call, others []SharedCall, since, until time.Time) (map[int]bool, map[int]int, map[int]string, map[int]*bool) {
 	gateway, local := &rowChunk{}, &rowChunk{}
 	for i, r := range recs {
 		r.Agent = ReportedAs(r.Agent)
@@ -468,8 +472,19 @@ func gatewayMatchesDetails(recs []Record, logs []sessions.Call) (map[int]bool, m
 	for record, call := range pairs {
 		responsePairs[rowRef{gateway, record}] = rowRef{local, call}
 	}
+	gateways, chunks := []*rowChunk{gateway}, []*rowChunk{local}
+	seen := matchedBlocks(gateways, chunks, deduplicate, withMessagePairs(gateways, chunks, deduplicate, responsePairs), time.Time{}, false)
+	if len(others) > 0 && seen.count()+len(duplicates) < len(logs) {
+		shared := &rowChunk{Rows: make([]packedRow, 0, len(others))}
+		for i, c := range others {
+			if c.Source == "" {
+				shared.add(Row{Record: c.Record}, "", int64(i), false)
+			}
+		}
+		matchOtherGateways([]*rowChunk{shared}, chunks, deduplicate, seen, since, until)
+	}
 	matched := map[int]bool{}
-	for ref := range matchedBlocks([]*rowChunk{gateway}, []*rowChunk{local}, deduplicate, withMessagePairs([]*rowChunk{gateway}, []*rowChunk{local}, deduplicate, responsePairs), time.Time{}, false).all() {
+	for ref := range seen.all() {
 		matched[ref.Index] = true
 	}
 	for index := range duplicates {
@@ -487,7 +502,7 @@ func ledgerWith(since time.Time, f Filter, recs []Record, logs []sessions.Call) 
 // picked range's end, #1492; zero for none).
 func ledgerWithShared(since, until time.Time, f Filter, recs []Record, logs []sessions.Call, others []SharedCall) (rows []Row, sum Totals, agents, providers []string) {
 	logs = ownCalls(logs)
-	matched, pairs, actors, compactions := gatewayMatchesDetails(recs, logs)
+	matched, pairs, actors, compactions := gatewayMatchesIn(recs, logs, others, since, until)
 	return ledgerMatched(since, until, f, recs, logs, others, matched, pairs, actors, compactions)
 }
 

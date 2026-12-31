@@ -123,6 +123,69 @@ func TestDaySyncedAndToldCountsOnce(t *testing.T) {
 	}
 }
 
+// The agent here used the Studio's gateway directly. Its session file
+// has the reply's message id, which the Studio doesn't send (#11525).
+func TestDirectToOtherGatewayCountsOnce(t *testing.T) {
+	pageHome(t)
+	now := holdClock(t, time.Date(2026, 12, 26, 12, 0, 0, 0, time.Local))
+	at := now.Add(-time.Minute)
+	claudeIn(t, "direct", t.TempDir(), at, 123)
+	if got := inputsOf(Filter{}); !slices.Equal(got, []int{123}) {
+		t.Fatalf("before the Studio's day arrived: %v", got)
+	}
+	a := told(now, 1, 1)
+	a.Days[0].Calls[0] = RemoteCall{Time: at.Add(-6 * time.Second), Millis: 5500, Agent: "claude", Provider: "plan", Model: "claude-opus-5-5", Input: 123, Output: 9, Status: 200}
+	check := func() {
+		t.Helper()
+		p := QueryPage(All, Filter{}, 0, 10)
+		if p.Total != 1 || p.Sum.AllTokens() != 132 || p.Through.Calls != 1 || p.Direct.Calls != 0 || len(p.Rows) != 1 || p.Rows[0].Computer != studioID {
+			t.Errorf("Requests: %d rows, %d tokens, %d through, %d direct", p.Total, p.Sum.AllTokens(), p.Through.Calls, p.Direct.Calls)
+		}
+		l := LedgerOf(All, Filter{})
+		if len(l.Rows) != 1 || l.Rows[0].Computer != studioID || l.Sum.AllTokens() != 132 {
+			t.Errorf("ledger: %d rows, %d tokens", len(l.Rows), l.Sum.AllTokens())
+		}
+		if days := HeatmapOf(Filter{}).Days; len(days) != 1 || days[0].Tokens != 132 {
+			t.Errorf("heatmap: %v", days)
+		}
+	}
+	keepTold(t, a, now)
+	check()
+	syncTold(t, a)
+	check()
+	DropShared(studioID, a.To)
+	if got := inputsOf(Filter{Computer: ThisComputer}); !slices.Equal(got, []int{123}) {
+		t.Errorf("after dropping the Studio's day: %v", got)
+	}
+}
+
+func TestDirectToOtherGatewayNeedsUniqueMatch(t *testing.T) {
+	pageHome(t)
+	now := holdClock(t, time.Date(2026, 12, 26, 12, 0, 0, 0, time.Local))
+	at := now.Add(-time.Minute)
+	a := told(now, 1, 8)
+	calls := a.Days[0].Calls
+	for i := range calls {
+		claudeIn(t, fmt.Sprintf("call-%d", i), "/work", at, calls[i].Input)
+		calls[i].Time, calls[i].Model, calls[i].Output = at, "claude-opus-5-5", 9
+	}
+	calls[0].Model = "another-model"
+	calls[1].Output++
+	calls[2].Time = at.Add(-2*time.Second - time.Millisecond)
+	calls[3].Source = "log"
+	calls[4].Source = SourceReported
+	claudeIn(t, "concurrent", "/work", at, 6) // two session calls for one gateway call
+	a.Days[0].Calls = append(calls, calls[6]) // two gateway calls for one session call
+	// The local gateway has first claim on one of two identical calls.
+	claudeIn(t, "local", "/work", at, 8)
+	Append(Record{Time: at, Agent: "claude", Provider: "here", Model: calls[7].Model, Session: "local", Input: 8, Output: 9, Status: 200})
+	a.Days[0].Calls[7].Time = at.Add(-2 * time.Second)
+	keepTold(t, a, now)
+	if got := inputsOf(Filter{Computer: ThisComputer}); !slices.Equal(got, []int{1, 2, 3, 4, 5, 6, 6, 7, 8}) {
+		t.Errorf("this computer's calls: %v", got)
+	}
+}
+
 // A request the Studio passed on to this computer is in this computer's
 // log and told by the Studio too: it counts once, as the Studio's. Before
 // the Studio's days are here, it is this computer's.

@@ -1717,6 +1717,33 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 			used.add(calls[k].at(j))
 		}
 	}
+	scratch.matchByEnd(gateways, chunks, skip, matched, since, time.Time{}, hints)
+	return matched
+}
+
+// A shared gateway call has no session on the Remote magpie wire. Only
+// try its model in place of the session after this computer's gateway
+// has taken its matches. The same two-way uniqueness and end window apply.
+func matchOtherGateways(others, chunks []*rowChunk, skip, matched refSet, since, until time.Time) {
+	if len(others) == 0 || skip.count()+matched.count() == rowsOfAll(chunks) {
+		return
+	}
+	scratch := matchScratchFor(rowsOfAll(others, chunks))
+	defer scratch.release()
+	scratch.matchByEnd(others, chunks, skip, matched, since, until, nil)
+}
+
+// Session hints apply only to this computer's gateway. A shared day's
+// calls are matched by model, within the period the page actually lists.
+func (scratch *matchScratch) matchByEnd(gateways, chunks []*rowChunk, skip, matched refSet, since, until time.Time, hints []*chunkHints) {
+	shared := hints == nil
+	reserved, used := scratch.reserved, scratch.used
+	gatewaySince := since
+	if !shared && !since.IsZero() {
+		gatewaySince = since.Add(-24 * time.Hour)
+	}
+	rows := lentRows()
+	defer rows.release()
 	// keyOf is the key of a gateway call the local calls left without a
 	// request id may match, ok false for one they never do
 	keyOf := func(gateway *rowChunk, i int) (matchKey, bool) {
@@ -1726,6 +1753,16 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 		p := &gateway.Rows[i]
 		if (p.Flags&4 != 0 || gateway.text(p, 1) == 0 && p.Status >= 400) || p.Time().Before(gatewaySince) {
 			return matchKey{}, false
+		}
+		if shared {
+			if gateway.text(p, 16) != 0 || after(until, p.Time()) || p.Status >= 400 || gateway.text(p, 9) != 0 {
+				return matchKey{}, false
+			}
+			model := cmp.Or(gateway.Strings[gateway.text(p, 6)], gateway.Strings[gateway.text(p, 5)])
+			if model == "" {
+				return matchKey{}, false
+			}
+			return matchKey{session: model, tokens: matchTokens(p.Tokens)}, true
 		}
 		session := gateway.Strings[gateway.text(p, 14)]
 		if session == "" {
@@ -1741,6 +1778,10 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 	}
 	kept := 0
 	for _, gateway := range gateways {
+		if shared {
+			kept += rowsIn(gateway)
+			continue
+		}
 		for i := range gateway.Rows {
 			if _, ok := keyOf(gateway, i); ok {
 				kept++
@@ -1758,7 +1799,8 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 	groups := scratch.groups
 	defer func() { scratch.groups = groups }()
 	ks := slices.Grow(scratch.ks, kept) // each kept call's group, in the order read
-	for _, gateway := range gateways {
+	for _, block := range gateways {
+		gateway := rows.of(block)
 		for i := range gateway.Rows {
 			key, ok := keyOf(gateway, i)
 			if !ok {
@@ -1770,11 +1812,16 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 				k = int32(len(groups))
 				groupOf[sum] = k
 				groups = append(groups, matchGroup{})
-				named[matchHash(key.session)] = struct{}{}
+				if !shared {
+					named[matchHash(key.session)] = struct{}{}
+				}
 			}
 			groups[k].n++
 			ks = append(ks, k)
 		}
+	}
+	if len(groups) == 0 {
+		return
 	}
 	off := int32(0)
 	for k := range groups {
@@ -1784,7 +1831,8 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 	ends := sized(scratch.ends, len(ks))
 	scratch.ends, scratch.ks = ends, ks
 	next := 0
-	for _, gateway := range gateways {
+	for _, block := range gateways {
+		gateway := rows.of(block)
 		for i := range gateway.Rows {
 			if _, ok := keyOf(gateway, i); !ok {
 				continue
@@ -1792,7 +1840,7 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 			g := &groups[ks[next]]
 			next++
 			p := &gateway.Rows[i]
-			ends[g.off+g.n] = matchEnd{p.Time().Add(time.Duration(p.Millis) * time.Millisecond), rowRef{gateway, i}}
+			ends[g.off+g.n] = matchEnd{p.Time().Add(time.Duration(p.Millis) * time.Millisecond), rowRef{block, i}}
 			g.n++
 		}
 	}
@@ -1805,7 +1853,7 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 	candidates := scratch.candidates
 	defer func() { scratch.candidates = candidates }()
 	for n, chunk := range chunks {
-		if hints[n].latest.Before(since) || !namesAny(hints[n].sessions, named) {
+		if !shared && (hints[n].latest.Before(since) || !namesAny(hints[n].sessions, named)) {
 			continue
 		}
 		if matchOpening != nil {
@@ -1824,7 +1872,12 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 			}
 			key := matchKey{session: c.Strings[c.text(p, 13)], failed: failed}
 			from, to := p.Time().Add(-2*time.Second), p.Time().Add(2*time.Second)
-			if agyLocal(c.Strings[c.text(p, 0)]) {
+			if shared {
+				if failed || after(until, p.Time()) {
+					continue
+				}
+				key.session = c.Strings[c.text(p, 5)]
+			} else if agyLocal(c.Strings[c.text(p, 0)]) {
 				key.session, to = agyMatchSession, p.Time().Add(agyStepLongest)
 			}
 			count, at := 0, int32(0)
@@ -1834,7 +1887,7 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 				// Without a local ID either gateway partition can match. With an ID,
 				// only an unnamed gateway call can match (different IDs stay distinct).
 				for _, hasID := range []bool{false, true} {
-					if hasID && c.text(p, 11) != 0 {
+					if hasID && (shared || c.text(p, 11) != 0) {
 						continue
 					}
 					key.hasID = hasID
@@ -1878,7 +1931,6 @@ func matchedBlocks(gateways []*rowChunk, chunks []*rowChunk, skip refSet, respon
 			matched.add(c.ref)
 		}
 	}
-	return matched
 }
 
 func sharesOf(m map[string]*Share) []Share {
@@ -1902,7 +1954,6 @@ func buildRequestPage(p Period, f Filter, offset, limit int, gateway *rowChunk, 
 	return buildRequestBlocks(p, f, offset, limit, localNow(), []*rowChunk{gateway}, chunks, nil, nil)
 }
 
-// Shared days are never matched to this computer's gateway or session calls.
 // now is the moment the page is asked at: its period and its chart's hours or
 // days are read from it.
 func buildRequestBlocks(p Period, f Filter, offset, limit int, now time.Time, gateways, chunks, others []*rowChunk, names map[string]string) RequestPage {
@@ -2003,6 +2054,7 @@ func pairRowsIn(since, until time.Time, gateways, chunks, others []*rowChunk, id
 		gateway.Chunk.setCodexCompaction(gateway.Index, compactions[local])
 	}
 	matched := matchedBlocks(gateways, chunks, skip, withMessagePairs(gateways, chunks, skip, pairs), since, true)
+	matchOtherGateways(others, chunks, skip, matched, since, until)
 	all := append(append(slices.Clone(gateways), chunks...), others...)
 	return &pairedRows{all: all, skip: skip, matched: matched, since: since, until: until}
 }

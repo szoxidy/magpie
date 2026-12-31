@@ -2050,6 +2050,14 @@ be read drops nothing. They are for the window, the TUI and the CLI:
 a gateway key's usage answers cover this computer's own calls
 (`notRemotes`), and no sync or backup carries them.
 
+When an agent calls another computer's gateway directly, Requests, the
+heatmap and the ledger count the gateway's row from a synced or remote day.
+After local gateway matches, [`matchOtherGateways`](../../internal/usage/request_query.go)
+pairs a remaining session call with a shared gateway call by the model
+asked for, token counts and an end within two seconds. Both must have
+just one match. Without that day the session call counts again
+(`TestDirectToOtherGatewayCountsOnce`, `TestDirectToOtherGatewayNeedsUniqueMatch`).
+
 Verification: `remote_days_test.go`, `remote_kept_test.go`,
 `remote_read_test.go`, `usage_days_test.go`,
 `usage-remote-magpie.test.cjs`, `gateway-key-usage.test.cjs`.
