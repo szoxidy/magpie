@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,30 +135,58 @@ func TestModelsWaitTagged(t *testing.T) {
 	}
 }
 
-// A change saved while another magpie waits answers it the new list at
-// once, not at the end of its wait.
+// The first Done in modelsOnceChanged is in the select after it has
+// read the list and found the tag unchanged. Make the change there, so it
+// cannot race the first look or outlive the request.
+type listWaitContext struct {
+	context.Context
+	onWait func()
+}
+
+func (c listWaitContext) Done() <-chan struct{} {
+	c.onWait()
+	return c.Context.Done()
+}
+
+func waitAtList(t *testing.T, s *Server, tag string, change func()) *httptest.ResponseRecorder {
+	t.Helper()
+	// A client that gives up before the gateway's 50s wait cannot mistake
+	// a 304 at the end of that wait for a wakeup on shutdown.
+	ctx, cancel := context.WithTimeout(t.Context(), listWaitMost/2)
+	defer cancel()
+	waited := false
+	c := listWaitContext{ctx, sync.OnceFunc(func() {
+		waited = true
+		change()
+	})}
+	r := httptest.NewRequestWithContext(c, http.MethodGet, "/v1/models", nil)
+	r.Header.Set(provider.ListWaitHeader, "50")
+	r.Header.Set("If-None-Match", tag)
+	w := httptest.NewRecorder()
+	s.models(w, r)
+	if !waited || ctx.Err() != nil {
+		t.Fatalf("list at %q: waited %v, client error %v", tag, waited, ctx.Err())
+	}
+	return w
+}
+
+// A change saved while another magpie waits answers it the new list.
 func TestModelsWaitAnswersAChange(t *testing.T) {
 	setup(t, provider.Chat, &fake{t: t})
-	srv := httptest.NewServer(New().Handler())
+	s := New()
+	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 	_, tag, _ := listAsk(t, srv.URL, "1", "")
-
-	go func() {
-		time.Sleep(300 * time.Millisecond)
+	w := waitAtList(t, s, tag, func() {
 		if err := provider.Save(provider.Provider{ID: "fake2", Name: "Fake 2", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"m2"}}); err != nil {
-			t.Error(err)
+			t.Fatal(err)
 		}
-	}()
-	start := time.Now()
-	code, now, body := listAsk(t, srv.URL, "30", tag)
-	if code != 200 || now == "" || now == tag {
-		t.Fatalf("after a change: %d, ETag %q (was %q)", code, now, tag)
+	})
+	if now := w.Header().Get("ETag"); w.Code != 200 || now == "" || now == tag {
+		t.Fatalf("after a change: %d, ETag %q (was %q)", w.Code, now, tag)
 	}
-	if !strings.Contains(body, "m2") {
-		t.Errorf("the new list lacks m2: %s", body)
-	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Errorf("the change answered after %v", d)
+	if !strings.Contains(w.Body.String(), "m2") {
+		t.Errorf("the new list lacks m2: %s", w.Body)
 	}
 }
 
@@ -168,17 +198,9 @@ func TestModelsWaitEndsWithTheGateway(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 	_, tag, _ := listAsk(t, srv.URL, "1", "")
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		s.endStreams()
-	}()
-	start := time.Now()
-	code, _, _ := listAsk(t, srv.URL, "30", tag)
-	if code != http.StatusNotModified {
-		t.Fatalf("a wait as the gateway stops: %d, want 304", code)
-	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Errorf("answered after %v", d)
+	w := waitAtList(t, s, tag, s.endStreams)
+	if w.Code != http.StatusNotModified || w.Header().Get("ETag") != tag || w.Body.Len() != 0 {
+		t.Fatalf("a wait as the gateway stops: %d, ETag %q, %d bytes", w.Code, w.Header().Get("ETag"), w.Body.Len())
 	}
 }
 

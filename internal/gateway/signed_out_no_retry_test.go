@@ -83,6 +83,7 @@ func refreshSays(status int, body string) http.HandlerFunc {
 // claude.ai is told it as a 502 (keepsSignIn), and not to send it again
 // either.
 func TestEveryAccountSignedOutSaysNotToRetry(t *testing.T) {
+	notKeptAlive(t)
 	for name, ask := range signedOutAsks("codex/gpt-5.5") {
 		t.Run(name, func(t *testing.T) {
 			codexSignedIn(t, "spare@example.com")
@@ -134,6 +135,7 @@ func TestSignInThatMayComeBackIsAskedAgain(t *testing.T) {
 // another key or member failed for a moment, or answers; nor where the user
 // has the vendor's errors come as they are.
 func TestRefusedKeySaysNotToRetry(t *testing.T) {
+	notKeptAlive(t)
 	const bad = `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}`
 	refuse := func(asked *atomic.Int32) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -232,6 +234,7 @@ func TestRemoteMagpies401SaysWhatItSaid(t *testing.T) {
 // not to send the request again, and the account's row says to sign in
 // again. One Claude Code fails on for a moment is asked again as before.
 func TestClaudeAccountSignedOutSaysNotToRetry(t *testing.T) {
+	notKeptAlive(t)
 	for _, c := range []struct {
 		words string
 		gone  bool

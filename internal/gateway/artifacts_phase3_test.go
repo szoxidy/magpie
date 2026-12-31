@@ -158,6 +158,7 @@ func TestArtifactReadsAPIAndLiveEvents(t *testing.T) {
 func TestArtifactSessionAPIStreamingAndStop(t *testing.T) {
 	fresh(t)
 	var slowMode atomic.Bool
+	release := make(chan struct{})
 	var seenTurns atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -180,9 +181,9 @@ func TestArtifactSessionAPIStreamingAndStop(t *testing.T) {
 		if slowMode.Load() {
 			select {
 			case <-r.Context().Done():
-				return
-			case <-time.After(10 * time.Second):
+			case <-release:
 			}
+			return
 		}
 		writeEv("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"world!"}}`)
 		writeEv("content_block_stop", `{"type":"content_block_stop","index":0}`)
@@ -190,6 +191,7 @@ func TestArtifactSessionAPIStreamingAndStop(t *testing.T) {
 		writeEv("message_stop", `{"type":"message_stop"}`)
 	}))
 	t.Cleanup(up.Close)
+	defer close(release)
 
 	if err := provider.Save(provider.Provider{
 		ID: "fake", Name: "Fake", Key: "k", Anthropic: up.URL, Models: []string{"claude-sonnet-4"},
@@ -230,7 +232,7 @@ func TestArtifactSessionAPIStreamingAndStop(t *testing.T) {
 	// send turn 1 & wait via SSE for done
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), artifactSampleRound)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ArtifactPagePath+art.ID+"/_api/session/events?t="+tok+"&thread=main", nil)
 	res, err := http.DefaultClient.Do(req)
@@ -239,33 +241,41 @@ func TestArtifactSessionAPIStreamingAndStop(t *testing.T) {
 	}
 	defer res.Body.Close()
 
-	code, out = postSession(map[string]any{"op": "send", "thread": "main", "text": "Hi there"})
-	if code != 200 || out["id"] == "" {
-		t.Fatalf("send turn 1: %d %+v", code, out)
-	}
-
 	sc := bufio.NewScanner(res.Body)
-	gotDone := false
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "data: ") && strings.Contains(line, "Hello world!") && strings.Contains(line, `"status":"done"`) {
-			gotDone = true
+	for i, prompt := range []string{"Hi there", "Follow up"} {
+		code, out := postSession(map[string]any{"op": "send", "thread": "main", "text": prompt})
+		id, _ := out["id"].(string)
+		if code != 200 || id == "" {
+			t.Fatalf("send turn %d: %d %+v", i+1, code, out)
+		}
+		// Each event carries the whole thread. A previous assistant or
+		// the new user message can already say done.
+		for {
+			if !sc.Scan() {
+				t.Fatalf("session SSE ended before turn %d: %v", i+1, sc.Err())
+			}
+			data, ok := strings.CutPrefix(sc.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var event struct{ Messages []artifact.SessionMessage }
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				t.Fatal(err)
+			}
+			msgs := event.Messages
+			if len(msgs) == 0 || msgs[len(msgs)-1].ID != id {
+				continue
+			}
+			last := msgs[len(msgs)-1]
+			if last.Status == "streaming" {
+				continue
+			}
+			if len(msgs) != 2*(i+1) || last.Role != "assistant" || last.Status != "done" || last.Text != "Hello world!" {
+				t.Fatalf("turn %d: %d messages, last %+v", i+1, len(msgs), last)
+			}
 			break
 		}
 	}
-	if !gotDone {
-		t.Fatal("did not receive completed assistant reply on session SSE")
-	}
-
-	// send turn 2 -> verify multi-turn history (3 messages: user1, asst1, user2) sent upstream
-	code, _ = postSession(map[string]any{"op": "send", "thread": "main", "text": "Follow up"})
-	if code != 200 {
-		t.Fatalf("send turn 2: %d", code)
-	}
-	within(t, "turn 2 completed", func() bool {
-		msgs, _ := artifact.SessionMessages(art.ID, "main")
-		return len(msgs) == 4 && msgs[3].Status == "done"
-	})
 	if seenTurns.Load() != 3 {
 		t.Fatalf("expected 3 messages sent on turn 2, got %d", seenTurns.Load())
 	}
@@ -281,10 +291,13 @@ func TestArtifactSessionAPIStreamingAndStop(t *testing.T) {
 	if code != 200 || stopOut["stopped"] != true {
 		t.Fatalf("stop: %d %+v", code, stopOut)
 	}
-	within(t, "slow turn marked stopped", func() bool {
-		msgs, _ := artifact.SessionMessages(art.ID, "slow")
-		return len(msgs) == 2 && msgs[1].Status == "stopped"
-	})
+	if still := artifactWork.wait(ctx); len(still) != 0 {
+		t.Fatalf("after stop, still running: %v", still)
+	}
+	msgs, err := artifact.SessionMessages(art.ID, "slow")
+	if err != nil || len(msgs) != 2 || msgs[1].ID != msgID || msgs[1].Status != "stopped" {
+		t.Fatalf("after stop: %+v, %v", msgs, err)
+	}
 }
 
 func TestArtifactCheckVerifyRecognizesPhase3ServedCaps(t *testing.T) {

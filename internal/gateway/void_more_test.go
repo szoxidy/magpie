@@ -46,6 +46,12 @@ type spender struct {
 const spenderSays = "here is the page"
 
 func (v *spender) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Only a Chat turn asks for tokens. A background read of the model
+	// list can reach this server too, and carries no limit.
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+		http.NotFound(w, r)
+		return
+	}
 	b, _ := io.ReadAll(r.Body)
 	n := gjson.GetBytes(b, "max_tokens").Int()
 	if n == 0 {
@@ -84,6 +90,20 @@ func (v *spender) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	lines = append(lines, fmt.Sprintf(`data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":%q}],%s}`, end, used), `data: [DONE]`)
 	io.WriteString(w, sse(lines...))
+}
+
+// A list read doesn't count as a turn. A turn with no limit still does.
+func TestSpenderCountsOnlyChatTurns(t *testing.T) {
+	v := &spender{needs: 1}
+	for _, path := range []string{"/v1/models", "/v1/chat/completions"} {
+		v.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+	}
+	for _, body := range []string{`{"model":"m"}`, `{"max_completion_tokens":8192}`} {
+		v.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
+	}
+	if got := v.take(); !slices.Equal(got, []int64{0, 8192}) {
+		t.Fatalf("asked for %v, want the two turns [0 8192]", got)
+	}
 }
 
 // take is the limits asked for since the last take.

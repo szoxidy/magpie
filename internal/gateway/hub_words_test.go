@@ -49,16 +49,26 @@ func TestHubManyWordsAreCheap(t *testing.T) {
 		}
 	}
 	many := words.String()
-	inOneGo(t, "call_tool of a wrong name of 80 words", func() {
-		if got := call(hubCallTool, map[string]any{"name": "issue " + many[:240]}); !strings.Contains(got, "Close to it:\n- github__create_issue") {
-			t.Errorf("call_tool: %.300q", got)
-		}
+	// Both lookups take the first 64 distinct key words. A tool named
+	// for a later word, or only describing an issue, isn't a near name.
+	if keys := hubKeyWords(many); len(keys) != 64 || keys[0] != "aa" {
+		t.Fatalf("676 words gave %d keys, want the first 64 starting at aa", len(keys))
+	}
+	wrong := "issue " + many[:240]
+	named := hubNamed([]HubTool{
+		{Server: "fs", Tool: many[237:239]},
+		{Server: "fs", Tool: "write", Spec: map[string]json.RawMessage{"description": json.RawMessage(`"issue"`)}},
+		{Server: "github", Tool: "create_issue"},
 	})
-	inOneGo(t, "find_tools of 676 words", func() {
-		if got := call(hubFindTool, map[string]any{"query": many}); !strings.Contains(got, "No tool was found") {
-			t.Errorf("find_tools: %.300q", got)
-		}
-	})
+	if near := hubNear(named, wrong); len(near) != 1 || near[0].Tool != "create_issue" {
+		t.Errorf("near the wrong name: %v, want only create_issue", near)
+	}
+	if got := call(hubCallTool, map[string]any{"name": wrong}); !strings.Contains(got, "Close to it:\n- github__create_issue") {
+		t.Errorf("call_tool: %.300q", got)
+	}
+	if got := call(hubFindTool, map[string]any{"query": many}); !strings.Contains(got, "No tool was found") {
+		t.Errorf("find_tools: %.300q", got)
+	}
 	// a query as people write one finds what it did
 	if got := call(hubFindTool, map[string]any{"query": "create an issue"}); !strings.Contains(got, "github__create_issue") {
 		t.Errorf("find_tools: %.300q", got)

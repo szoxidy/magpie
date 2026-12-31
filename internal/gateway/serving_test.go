@@ -125,6 +125,7 @@ func TestServingWaitEndsWithItsGateway(t *testing.T) {
 // when the test lets it (letEnd): a renewal or a check-in under way.
 type heldWork struct {
 	began, ended atomic.Int32
+	second       chan struct{}
 	letEnd       func()
 }
 
@@ -135,9 +136,11 @@ func holdServingWork(t *testing.T, endFor time.Duration) *heldWork {
 	oldRetry, oldEnd, oldWork := servingRetry, loopsEndFor, WhileServing
 	servingRetry, loopsEndFor = 10*time.Millisecond, endFor
 	hold := make(chan struct{})
-	w := &heldWork{letEnd: sync.OnceFunc(func() { close(hold) })}
+	w := &heldWork{second: make(chan struct{}), letEnd: sync.OnceFunc(func() { close(hold) })}
 	WhileServing = append([]func(context.Context){func(ctx context.Context) {
-		w.began.Add(1)
+		if w.began.Add(1) == 2 {
+			close(w.second)
+		}
 		<-ctx.Done()
 		<-hold
 		w.ended.Add(1)
@@ -286,7 +289,17 @@ func TestServingWorkPassesOnDuringTheDrain(t *testing.T) {
 	old.HandOff()
 	stopOld()
 	w.letEnd()
-	waitFor(t, "the second gateway's work to begin while the first drains", func() bool { return w.began.Load() == 2 })
+	// Releasing the serving lock can itself wait loopsEndFor for the
+	// old loops. The next loop must start with the stream still held.
+	select {
+	case <-w.second:
+	case err := <-oldDone:
+		t.Fatalf("the first gateway ended before handing over its work: %v", err)
+	case err := <-nextDone:
+		t.Fatalf("the second gateway ended before taking the work: %v", err)
+	case <-time.After(2 * loopsEndFor):
+		t.Fatalf("no handover during the drain: %d loops began, %d ended", w.began.Load(), w.ended.Load())
+	}
 	select {
 	case err := <-oldDone:
 		t.Fatalf("the first gateway ended (%v) with a stream in flight", err)
