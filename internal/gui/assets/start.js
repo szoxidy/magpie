@@ -3,6 +3,7 @@
 // code (the Usage page's is a plugin's, run after app.js).
 // the plugins' pages wired up (kernel.js), before the first is shown
 magpie.start();
+if (mode === "window") import("./pagefocus.js");
 navHides(); // the pages built-in plugins switched off have, from boot.js
 // The window opens on the page the reader last left, as a Mac app comes back
 // as it was (molvqingtai, lc on Discord): a page asked for (?view=, a link

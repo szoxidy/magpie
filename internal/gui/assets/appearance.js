@@ -270,6 +270,7 @@ function drawWallpaper(s) {
   // the folder's pictures, in a dialog of their own (wallfolder.js); the app
   // asks for the folder in the system's picker first
   const folder = el("button", "text", t(s.wallpaperDir ? "Manage images" : "Choose folder"));
+  folder.id = "wallFolderPick";
   folder.type = "button";
   folder.onclick = async () => {
     folder.disabled = true;

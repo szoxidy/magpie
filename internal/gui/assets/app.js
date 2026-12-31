@@ -15174,7 +15174,16 @@ function scrollCloses(box, e) {
   if (e.target.matches?.("input, textarea")) return false;
   // nor a view or Model settings' sheet scrolled by no reader: a row in it
   // drawn shorter as its menu opened
-  return !e.target.matches?.(".view,.msheet>*") || readerTurn() && purposeUntil !== guardUntil;
+  if (e.target.matches?.(".view,.msheet>*") && !(readerTurn() && purposeUntil !== guardUntil)) return false;
+  // As for Escape, return from a menu the reader scrolled away. A click
+  // elsewhere or an item opening a dialog owns its own focus.
+  if (box.contains(document.activeElement)) {
+    const menu = [protoMenu, agentMenu, agentModels].find((m) => m?.box === box);
+    if (menu) queueMicrotask(() => {
+      if (!box.isConnected && document.activeElement === document.body) menu.anchor.focus(NO_SCROLL);
+    });
+  }
+  return true;
 }
 // openProtoMenu picks one of opts, or several when value is a list (ticked
 // in turn, menu kept open; live: choose after each tick). Several with an
@@ -15900,6 +15909,7 @@ function renderQuotas(lazy) {
     pick.replaceChildren();
     for (const [left, name] of [[false, "Used"], [true, "Left"]]) {
       const b = el("button", "opt" + (left === quotaLeft ? " on" : ""), t(name));
+      b.dataset.seg = left ? "left" : "used";
       b.title = t(left ? "Show how much of each window is left" : "Show how much of each window is used");
       b.onclick = () => { if (left !== quotaLeft) setQuotaLeft(left); };
       pick.append(b);
@@ -15911,6 +15921,7 @@ function renderQuotas(lazy) {
   if (!views.hidden) {
     views.replaceChildren(...[["cards", "Cards"], ["table", "Table"]].map(([v, name]) => {
       const b = el("button", "opt" + (v === quotaView ? " on" : ""), t(name));
+      b.dataset.seg = v;
       b.onclick = () => { if (v !== quotaView) { quotaView = v; keep("quotaView", v); renderQuotas(); } };
       return b;
     }));

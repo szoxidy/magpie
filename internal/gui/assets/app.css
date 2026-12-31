@@ -253,6 +253,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
    .led-spd-check's 0 padding, and 检查… sat low in its 20px */
 .text { font-size: 12px; color: var(--ctl-fg); padding: calc(3px + var(--trim, 0px)) 7px; border-radius: 6px; transition: background .12s, color .12s; white-space: nowrap; }
 button:focus-visible, input:focus-visible { outline: var(--ring-w) solid var(--accent); outline-offset: var(--ring-off); }
+.focus-rest:focus-visible { outline: var(--ring-w) solid var(--accent); outline-offset: calc(-1 * var(--ring-w)); }
 input, textarea { font: inherit; color: var(--fg); }
 /* a text field no rule names still looks like the app's own (input.words),
    never the browser's white inset box; :where keeps every named rule ahead */

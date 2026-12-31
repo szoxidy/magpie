@@ -347,6 +347,7 @@ function renderPeriod() {
   const on = pinOn() ? periodPin : period;
   for (const [id, name] of [...PERIODS.slice(0, -1), ...QUICKS.filter(([id]) => usagePins.includes(id)), PERIODS.at(-1)]) {
     const b = el("button", "opt" + (id === on ? " on" : ""), t(name));
+    b.dataset.seg = id;
     if (quickSpan(id)) b.title = rangeName(quickSpan(id));
     b.onclick = () => { for (const x of seg.querySelectorAll(".opt")) x.classList.toggle("on", x === b); slide(seg, "period"); pickPeriod(id); };
     seg.append(b);
@@ -7311,7 +7312,7 @@ function renderUsageEvery() {
   r.setAttribute("aria-label", t("Refresh now"));
   r.onclick = async () => {
     r.classList.add("busy");
-    try { await refreshUsage(true); } finally { r.classList.remove("busy"); r.blur(); }
+    try { await refreshUsage(true); } finally { r.classList.remove("busy"); }
   };
 }
 

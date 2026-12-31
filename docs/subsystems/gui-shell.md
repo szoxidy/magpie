@@ -88,6 +88,20 @@ origin where you trust all other pages, since paths share a browser origin.
 
 ## Constraints and failure behavior
 
+### Keyboard focus across a redraw
+
+[pagefocus.js](../../internal/gui/assets/pagefocus.js) keeps the keyboard's
+place on Settings and Usage, including a quiet read. It follows the choice
+in its own group, a swatch by colour, and a meter or switch by provider,
+account and window or case. A disabled button yields to its row until it
+can be pressed again. Select and Done on Providers take each other's place,
+Trash stays with the new Sessions header, and hiding Get started leaves the
+keyboard at the agents list. A pointer press, Tab or focus elsewhere ends
+the hold. The Plugins page and open editors keep their own focus. A scroll
+closing a focused menu returns to its opener without scrolling the view
+back (`scrollCloses` in [app.js](../../internal/gui/assets/app.js)).
+See `page-focus-kept.test.cjs`.
+
 ### Appearance reads
 
 `lookPaint` in [`appearance.js`](../../internal/gui/assets/appearance.js)
