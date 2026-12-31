@@ -14,6 +14,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { press } = require("./reader.cjs");
+const { checkActions } = require("./project-skill-row.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/emo";
@@ -71,53 +73,6 @@ function server(lang, posts) {
   };
 }
 
-// a click where the element is, as the reader's: Playwright's own click
-// first scrolls it into view. The page draws the library again once its
-// data comes, so the box is read once the element shown is the one to stay
-const press = async (page, loc) => {
-  let b = null;
-  for (let i = 0; !b && i < 50; i++) {
-    await loc.waitFor({ state: "visible" });
-    b = await loc.boundingBox();
-  }
-  assert.ok(b, "nothing to press");
-  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
-};
-
-// a box that stays where it is over two frames
-const still = async (loc) => {
-  let last = "";
-  for (;;) {
-    const b = JSON.stringify(await loc.boundingBox());
-    if (b === last) return;
-    last = b;
-    await loc.page().evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  }
-};
-
-// the reader wheels the library's view (not a click) till what they'll
-// press is in sight there, above the tab bar a narrow window has at its
-// foot, and presses it once the scroll has come to rest
-const reach = async (page, loc) => {
-  const v = await page.locator("#view-library").boundingBox();
-  await page.mouse.move(v.x + v.width / 2, v.y + v.height / 2);
-  for (let i = 0; i < 30; i++) {
-    const b = await loc.boundingBox();
-    if (b && await loc.evaluate((e, [x, y]) => e.contains(document.elementFromPoint(x, y)), [b.x + b.width / 2, b.y + b.height / 2])) {
-      await page.evaluate(() => new Promise((done) => {
-        const at = () => document.getElementById("view-library").scrollTop;
-        let last = at(), rest = 0;
-        const tick = () => { const now = at(); rest = now === last ? rest + 1 : 0; last = now; rest >= 5 ? done() : requestAnimationFrame(tick); };
-        requestAnimationFrame(tick);
-      }));
-      return;
-    }
-    await page.mouse.wheel(0, b && b.y < v.y ? -120 : 120);
-    await page.waitForTimeout(80);
-  }
-  assert.fail(`${loc} is never in sight: ${JSON.stringify(await loc.boundingBox())}`);
-};
-
 const words = {
   en: ["Take over", "Use everywhere", "mine is magpie's now, used in this project only", "team is in the project's git"],
   zh: ["接管", "在所有项目中使用", "mine 已由 magpie 接管，只在这个项目中使用", "team 在项目的 git 里"],
@@ -138,9 +93,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(words)) {
       const [take, everywhere, done, refused] = words[lang];
       for (const width of [860, 420]) {
-        await t.test(`${lang} at ${width}px`, async () => {
+        await t.test(`${lang} at ${width}px`, async (t) => {
           const posts = [];
           const ctx = await browser.newContext({ viewport: { width, height: 760 } });
+          t.after(() => ctx.close());
           await ctx.addInitScript(() => { try { localStorage.setItem("magpie.libTab", "skills"); localStorage.setItem("magpie.skillPart", "library"); } catch {} });
           const page = await ctx.newPage();
           page.setDefaultTimeout(5000);
@@ -165,19 +121,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
           // both buttons stay on their row, the page doesn't scroll sideways
           const go = row(".claude/skills/mine").locator("button", { hasText: take });
-          await still(go);
-          const [r, ...bs] = await row(".claude/skills/mine").evaluate((e) => [e, ...e.querySelectorAll("button")].map((x) => x.getBoundingClientRect().toJSON()));
-          for (const b of bs) assert.ok(b.x >= r.x - 0.5 && b.x + b.width <= r.x + r.width + 0.5 && b.y >= r.y - 0.5 && b.y + b.height <= r.y + r.height + 0.5, `a button leaves its row: ${JSON.stringify({ r, b })}`);
-          assert.ok(await page.evaluate(() => document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth), "the page doesn't scroll sideways");
+          await checkActions(page, row(".claude/skills/mine"), go);
 
           // a refusal is said in the reader's language, the row left
           const team = row(".claude/skills/team").locator("button", { hasText: take });
-          await reach(page, team);
           await press(page, team);
           await page.locator("#status", { hasText: refused }).waitFor();
           assert.equal(await row(".claude/skills/team").count(), 1);
 
-          await reach(page, go);
           await press(page, go);
           await page.locator("#status", { hasText: done }).waitFor();
           await row(".claude/skills/mine").waitFor({ state: "detached" });
@@ -186,7 +137,6 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             { path: "/api/library/projects/skill-adopt", body: { dir: DIR, path: ".claude/skills/mine" } },
           ]);
           assert.equal(await rows.count(), 4, "mine left Project's own");
-          await ctx.close();
         });
       }
     }
