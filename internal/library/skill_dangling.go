@@ -29,6 +29,7 @@ func sourceGone(name string) bool {
 	if !linked(p) {
 		return false
 	}
+	p = realDir(p)
 	fi, err := os.Stat(p)
 	if err != nil {
 		return absent(err)
@@ -59,7 +60,7 @@ func (l *Library) markDangling() bool {
 				s.Gone, changed = now, true
 			}
 		case s.Gone != "" && linked(skillDir(s.Name)):
-			if _, err := os.Stat(filepath.Join(skillDir(s.Name), "SKILL.md")); err == nil {
+			if _, err := os.Stat(skillMDPath(skillDir(s.Name))); err == nil {
 				s.Gone, changed = "", true
 			}
 		}

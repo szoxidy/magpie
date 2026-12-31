@@ -25,7 +25,7 @@ func ccSwitchOrigin(s *Skill) (Source, bool) {
 		if err != nil {
 			return Source{}, false
 		}
-		mine, err := os.ReadFile(filepath.Join(skillDir(s.Name), "SKILL.md"))
+		mine, err := os.ReadFile(skillMDPath(skillDir(s.Name)))
 		if err != nil || !bytes.Equal(bytes.TrimSpace(mine), bytes.TrimSpace(theirs)) {
 			return Source{}, false
 		}

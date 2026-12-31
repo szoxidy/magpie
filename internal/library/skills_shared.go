@@ -51,7 +51,7 @@ func (l *Library) keepsShared(s *Skill) bool {
 	if !l.SharedSkills || s == nil || s.OffHere || l.forProjectsOnly(s) {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(skillDir(s.Name), "SKILL.md"))
+	_, err := os.Stat(skillMDPath(skillDir(s.Name)))
 	return err == nil
 }
 

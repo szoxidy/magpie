@@ -113,6 +113,42 @@ func TestLinkChangedBetweenVisitsShows(t *testing.T) {
 	}
 }
 
+// Windows can tell us where a junction leads while refusing to open a
+// file through it (ProcessRedirectionTrustPolicy, #11562).
+func TestSkillViewReadsJunctionTarget(t *testing.T) {
+	sandbox(t)
+	dir := filepath.Join(sharedSkillsDir(), "pdf")
+	skill(t, dir, "pdf", "Read PDFs")
+	skill(t, skillDir("plain"), "plain", "Plain")
+	write(t, path(), `{"skills":[{"name":"pdf","source":{"kind":"folder"}},{"name":"plain"},{"name":"gone"}]}`)
+
+	entry := skillDir("pdf")
+	resolved := filepath.Join(realDir(skillsDir()), "pdf")
+	look := lookAt
+	t.Cleanup(func() { lookAt = look })
+	lookAt = func(p string) (part, bool) {
+		if p == entry || p == resolved {
+			return part{there: true, link: true, to: dir}, true
+		}
+		return look(p)
+	}
+	v, err := Glance(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Skills) != 3 {
+		t.Fatalf("skills: %+v", v.Skills)
+	}
+	for _, s := range v.Skills {
+		if s.Missing != (s.Name == "gone") {
+			t.Errorf("%s: missing=%v", s.Name, s.Missing)
+		}
+		if s.Name == "pdf" && (s.Gone != "" || s.Description != "Read PDFs" || s.Shared != dir) {
+			t.Errorf("linked skill: gone=%q description=%q shared=%q", s.Gone, s.Description, s.Shared)
+		}
+	}
+}
+
 // An entry that couldn't be looked at is unknown, not "not there": it is
 // looked at again within the same read.
 func TestUnreadablePartIsLookedAtAgain(t *testing.T) {

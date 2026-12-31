@@ -136,7 +136,7 @@ func (l *Library) agentNames() map[string]string {
 			count[m.Name]++
 			continue
 		}
-		if !hasFront(filepath.Join(skillDir(s.Name), "SKILL.md")) {
+		if !hasFront(skillMDPath(skillDir(s.Name))) {
 			continue
 		}
 		n := m.Name
@@ -189,7 +189,7 @@ func (l *Library) nameFor(id, name string) string {
 	switch id {
 	case "crush":
 		m, ok := readMeta(skillDir(name))
-		if ok && m.FrontmatterError == "" && hasFront(filepath.Join(skillDir(name), "SKILL.md")) &&
+		if ok && m.FrontmatterError == "" && hasFront(skillMDPath(skillDir(name))) &&
 			(!crushNameOK(m.Name) || !strings.EqualFold(m.Name, crushFolder(name))) {
 			return crushFolder(name)
 		}
@@ -198,12 +198,12 @@ func (l *Library) nameFor(id, name string) string {
 		// an error and won't load (jugglerFolder): it names the folder
 		m, ok := readMeta(skillDir(name))
 		if ok && m.FrontmatterError == "" && m.Name != "" && m.Name != jugglerFolder(name) &&
-			hasFront(filepath.Join(skillDir(name), "SKILL.md")) {
+			hasFront(skillMDPath(skillDir(name))) {
 			return jugglerFolder(name)
 		}
 	case "gemini", "kimi", "qwen", "goose", "alma":
 		m, ok := readMeta(skillDir(name))
-		if ok && m.Name == "" && m.FrontmatterError == "" && hasFront(filepath.Join(skillDir(name), "SKILL.md")) {
+		if ok && m.Name == "" && m.FrontmatterError == "" && hasFront(skillMDPath(skillDir(name))) {
 			return name
 		}
 	}

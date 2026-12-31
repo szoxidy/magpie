@@ -147,6 +147,12 @@ skill's original relative path (`skillPickerList`, `library-pick-scroll.test.cjs
 
 ## Constraints and failure behavior
 
+- Windows can report a junction's target while denying reads through it
+  (#11562). The library reads a linked skill's metadata at the resolved
+  target ([`skillMDPath`](../../internal/library/skills.go)) and checks
+  there whether the skill is shared or missing. Linking, moving and
+  removing a skill still use its library entry (`TestSkillViewReadsJunctionTarget`,
+  `TestJunctionIsALink`, `TestJunctionToARemovedFolderIsGone`).
 - [Public rule and instruction pages](../../site/libshares.js) use the
   [shared group](providers-accounts.md) canonical URL policy for search.
   The kind, name, paths, text and sub-rules must also match. Each share

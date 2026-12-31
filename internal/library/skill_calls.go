@@ -375,7 +375,7 @@ func AddSkillCallsSeen(ctx context.Context, name, seen string) (*Result, error) 
 	if s == nil {
 		return nil, fmt.Errorf("the library has no skill called %s", name)
 	}
-	b, err := os.ReadFile(filepath.Join(skillDir(s.Name), "SKILL.md"))
+	b, err := os.ReadFile(skillMDPath(skillDir(s.Name)))
 	if err != nil {
 		return nil, err
 	}

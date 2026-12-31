@@ -217,6 +217,16 @@ func skillsDir() string { return filepath.Join(Dir(), "skills") }
 
 func skillDir(name string) string { return filepath.Join(skillsDir(), name) }
 
+// Windows can refuse to follow a junction even when its target is
+// readable (#11562). Resolve the folder for reads, leaving the library's
+// entry itself for linking, moving and removing.
+func skillMDPath(dir string) string {
+	if linked(dir) {
+		dir = realDir(dir)
+	}
+	return filepath.Join(dir, "SKILL.md")
+}
+
 // meta is what a SKILL.md says of itself in its front matter.
 type meta struct {
 	Name             string `yaml:"name" json:"name"`
@@ -235,7 +245,7 @@ type meta struct {
 }
 
 func readMeta(dir string) (meta, bool) {
-	b, err := readFront(filepath.Join(dir, "SKILL.md"))
+	b, err := readFront(skillMDPath(dir))
 	if err != nil {
 		return meta{}, false
 	}
@@ -751,11 +761,10 @@ func sharedHas(name string) bool { return sharedEntry(name) != "" }
 // right in the shared one under another name, that entry. "" when none.
 // HandOverSkills moves such a skill out of it (skill_handover.go).
 func sharedEntry(name string) string {
-	lib := skillDir(name)
-	if _, err := os.Stat(lib); err != nil {
+	r := realDir(skillDir(name))
+	if _, err := os.Stat(r); err != nil {
 		return ""
 	}
-	r := realDir(lib)
 	p := filepath.Join(sharedSkillsDir(), name)
 	if _, err := os.Lstat(p); err == nil && !ours(p, name) && realDir(p) == r {
 		return p
@@ -822,7 +831,7 @@ func (o sharedOwn) rival(name string) (p string, same bool) {
 	if len(o) == 0 {
 		return "", false
 	}
-	lib := skillDir(name)
+	lib := realDir(skillDir(name))
 	if _, err := os.Stat(lib); err != nil {
 		return "", false
 	}
@@ -832,7 +841,7 @@ func (o sharedOwn) rival(name string) (p string, same bool) {
 	}
 	for _, n := range names {
 		for _, q := range o[n] {
-			if realDir(q) == realDir(lib) {
+			if realDir(q) == lib {
 				continue
 			}
 			if sameTree(q, lib) {
