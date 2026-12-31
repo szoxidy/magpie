@@ -296,3 +296,35 @@ func TestForgetPicks(t *testing.T) {
 		t.Errorf("a signed-in subscription is offered for removal: %v", out)
 	}
 }
+
+// A provider on another computer took the plugin's own id (#11892).
+// Here only its picks arrived, beside the signed-in plugin.
+func TestNotSignedInPluginAlias(t *testing.T) {
+	claudeHome(t)
+	const spec = "@example/opencode-openkodo-auth"
+	dir := filepath.Dir(Path())
+	writeFile(t, filepath.Join(dir, "plugins.json"), map[string]any{"plugins": []plugin.Entry{{Spec: spec}}})
+	writeFile(t, filepath.Join(dir, "plugin-auth.json"), map[string]any{"openkodo": map[string]string{"type": "api", "key": "test"}})
+	plugin.UseCached([]plugin.Provider{{ID: "openkodo", Spec: spec, Name: "OpenKodo",
+		Methods: []plugin.Method{{Type: "api", Label: "API key"}}, Accounts: []plugin.Account{{Key: "openkodo", Type: "api"}}}})
+	t.Cleanup(func() { plugin.UseCached(nil) })
+	writeProviders(t, []Provider{
+		{ID: "openkodo", Models: []string{"m"}},
+		{ID: "openkodo-plugin", Unlisted: true},
+		{ID: "other", Chat: "https://other.example/v1", Key: "test"},
+		{ID: "other-plugin", Unlisted: true},
+		{ID: "absent-plugin", Unlisted: true},
+	})
+	if p, err := Find("openkodo"); err != nil || p.PluginProvider() != "openkodo" {
+		t.Fatalf("plugin missing: %v", err)
+	}
+	if got := NotSignedIn(mustStored(t)); !slices.Equal(got, []string{"other-plugin", "absent-plugin"}) {
+		t.Fatalf("asked to sign in to %v", got)
+	}
+	if got, err := ForgetPicks([]string{"openkodo-plugin", "absent-plugin"}); err != nil || !slices.Equal(got, []string{"absent-plugin"}) {
+		t.Fatalf("forgot %v (%v), want only absent-plugin", got, err)
+	}
+	if _, ok := find(mustStored(t), "openkodo-plugin"); !ok {
+		t.Fatal("forgot the signed-in plugin's alias")
+	}
+}

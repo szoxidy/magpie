@@ -373,11 +373,54 @@ func AddPlugins(ctx context.Context, es []plugin.Entry) (added []string, failed 
 // signed in to: they are listed once one is, and are to be signed in to on
 // this computer. A subscription the user removed from magpie is not one.
 func NotSignedIn(ps []Provider) []string {
+	here := All()
 	have := map[string]bool{}
-	for _, p := range All() {
+	for _, p := range here {
 		have[p.ID] = true
 	}
-	return notSignedIn(ps, have)
+	return slices.DeleteFunc(notSignedIn(ps, have), func(id string) bool {
+		return pluginPicksAlias(id, here)
+	})
+}
+
+// pluginPicksAlias reports whether id could be a signed-in plugin's
+// settings on a computer where a custom provider took its name, or
+// vice versa (#11892). A plugin literally named id has its own picks.
+func pluginPicksAlias(id string, here []Provider) bool {
+	for i := range here {
+		p := &here[i]
+		base := p.PluginProvider()
+		if base == "" || slices.Contains(accountIDs, base) {
+			continue
+		}
+		if p.ID == base+"-plugin" && id == base {
+			return true
+		}
+		if p.ID == base && id == base+"-plugin" {
+			listed, ok := plugin.Listed()
+			return ok && !slices.ContainsFunc(listed, func(pp plugin.Provider) bool { return pp.ID == id })
+		}
+	}
+	return false
+}
+
+// FindForRemoval also accepts the exact id of a synced plugin record
+// that has no row here. Remove only those picks, never the account that
+// answered under the other id.
+func FindForRemoval(id string) (*Provider, error) {
+	p, err := Find(id)
+	if err == nil || !pluginPicksAlias(id, sharedAll()) {
+		return p, err
+	}
+	ps, readErr := Stored()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if picks, ok := find(ps, id); ok && OnlyPicks(picks) && !picks.Hidden && picks.Key == "" && len(picks.Keys) == 0 {
+		picks.Name = id
+		return &picks, nil
+	}
+	return nil, err
 }
 
 // notSignedIn is NotSignedIn with the ids of the providers here given.

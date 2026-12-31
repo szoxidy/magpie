@@ -328,3 +328,22 @@ func TestPluginLoginToAnAccountRenamed(t *testing.T) {
 		t.Fatalf("saved %v", m)
 	}
 }
+
+func TestProviderRemoveSyncedPluginPicks(t *testing.T) {
+	ctx := fakeCoHome(t)
+	if _, err := provider.PluginAPIKey(ctx, "fakeco", 0, nil, "sk-one-key-1111"); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.Mirror([]provider.Provider{{ID: "fakeco", Models: []string{"one"}}, {ID: "fakeco-plugin", Unlisted: true}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := providerCmd([]string{"provider", "rm", "fakeco-plugin"}); err != nil {
+		t.Fatal(err)
+	}
+	if ps, err := provider.Stored(); err != nil || len(ps) != 1 || ps[0].ID != "fakeco" {
+		t.Fatalf("stored providers: %v %v", ps, err)
+	}
+	if p, err := provider.Find("fakeco"); err != nil || p.PluginProvider() != "fakeco" {
+		t.Fatalf("lost the signed-in plugin: %v", err)
+	}
+}

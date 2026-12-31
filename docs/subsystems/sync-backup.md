@@ -490,6 +490,13 @@ member shows as not ready on a computer without it. A file backup
 (`backup.Collect`) still carries the provider, with the mark, and a Restore
 keeps the mark a provider here has.
 
+A custom provider can give a plugin the suffix `-plugin` on one computer
+alone (#11892). For settings alone, [`NotSignedIn`](../../internal/provider/backup.go)
+recognizes either id of a plugin signed in here. A separate plugin
+whose own id has that suffix keeps its own sign-in. Sync leaves both
+records in place. `magpie provider rm` accepts the exact id of the extra
+settings record without hiding the signed-in plugin.
+
 A subscription, signed in with a built-in or served by a plugin, can be kept
 here the same way (chenxiang on Discord, Dunqing in #7229; the mark was
 dropped without a word before, `TestAccountThisDeviceKept`). What it needs

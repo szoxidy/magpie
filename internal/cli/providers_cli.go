@@ -803,7 +803,7 @@ func providerCmd(args []string) error {
 		if len(rest) != 1 {
 			return fmt.Errorf("magpie provider rm <id>")
 		}
-		p, err := provider.Find(rest[0])
+		p, err := provider.FindForRemoval(rest[0])
 		if err != nil {
 			return err
 		}
