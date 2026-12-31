@@ -13,6 +13,8 @@ var (
 	// Define procs that go-ole doesn't provide. This is how we register our Go-implemented
 	// COM objects.
 	modcombase              = windows.NewLazySystemDLL("combase.dll")
+	procRoInitialize        = modcombase.NewProc("RoInitialize")
+	procRoUninitialize      = modcombase.NewProc("RoUninitialize")
 	procRegisterClassObject = modcombase.NewProc("CoRegisterClassObject")
 )
 

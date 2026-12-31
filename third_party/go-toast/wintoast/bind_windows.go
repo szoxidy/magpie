@@ -4,6 +4,7 @@ package wintoast
 
 import (
 	"fmt"
+	"runtime"
 	"sync/atomic"
 	"unsafe"
 
@@ -43,13 +44,15 @@ func pushCOM(appID, xml string) (err error) {
 		}
 	}()
 
-	if err := initialize(); err != nil {
-		return err
+	// Wails registered the activator on the app thread at startup. Each
+	// push needs its own apartment through the last Release, even when
+	// another goroutine has already sent a notification (#12003).
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if hr, _, _ := procRoInitialize.Call(1); int32(hr) < 0 { // RO_INIT_MULTITHREADED
+		return fmt.Errorf("RoInitialize: %w", ole.NewError(hr))
 	}
-
-	if err := registerClassFactory(ClassFactory); err != nil {
-		return fmt.Errorf("registering class factory: %w", err)
-	}
+	defer procRoUninitialize.Call() // S_OK and S_FALSE both count
 
 	doc, err := dom.NewXmlDocument()
 	if err != nil {
@@ -120,21 +123,6 @@ func setAppData(data AppData) (err error) {
 		return err
 	}
 
-	return nil
-}
-
-var initialized atomic.Bool
-
-// initialize attempts to initialize the Windows Runtime.
-// Each invocation will retry RoInitialize until a successful initialization
-// is achieved. Once initialized, we avoid invoking RoInitialize since subsequent
-// reinitialization generates errors.
-func initialize() (err error) {
-	if initialized.CompareAndSwap(false, true) {
-		if err := ole.RoInitialize(1); err != nil {
-			return fmt.Errorf("RoInitialize: %w", err)
-		}
-	}
 	return nil
 }
 
