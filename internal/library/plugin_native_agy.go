@@ -129,7 +129,7 @@ func agyLane(a *agent.Agent, bin string) *nativeLane {
 
 // agyStaged is how agyStage makes a copy. It changes when agyStage does,
 // so that the copies made before are replaced (laneToken).
-const agyStaged = "3"
+const agyStaged = "4"
 
 // agyManifest is the manifest the plugin at dir has for Antigravity itself,
 // and where: .antigravity-plugin/plugin.json, or a plugin.json at its root
@@ -230,7 +230,7 @@ func agyStage(b *Plugin, dst string) error {
 		return err
 	}
 	for _, m := range []map[string]any{codex, own} {
-		for _, k := range []string{"skills", "commands", "agents"} {
+		for _, k := range []string{"skills", "commands"} {
 			if _, ok := parts[k]; !ok && m[k] != nil {
 				parts[k] = m[k]
 			}
@@ -323,7 +323,7 @@ func agyWriteManifest(p, name string, man, parts map[string]any) error {
 			m[k] = v
 		}
 	}
-	for _, k := range []string{"skills", "commands", "agents"} {
+	for _, k := range []string{"skills", "commands"} {
 		if v, ok := parts[k]; ok {
 			m[k] = v
 		}
@@ -375,10 +375,12 @@ func agyOwnHooks(b *Plugin, p string) error {
 // also takes agents/<name>/agent.md as one, and front matter after blank
 // lines or a "---" with spaces, which the library reads neither of.
 func agyAgents(dst string, man map[string]any) error {
+	agents := filepath.Join(dst, "agents")
 	files, _ := (*repoRead)(nil).pluginAgentFiles(dst, man)
 	var read []os.FileInfo
 	for _, f := range files {
-		if _, err := readSubagentFile(nil, f, nil); err != nil {
+		s, err := readSubagentFile(nil, f, nil)
+		if err != nil {
 			if err := os.Remove(f); err != nil {
 				return err
 			}
@@ -389,12 +391,35 @@ func agyAgents(dst string, man map[string]any) error {
 			return err
 		}
 		front, body := splitFront(raw)
+		if plStr(front["name"]) == "" {
+			front["name"] = s.Name
+		}
 		text, err := agyAgentFront(front)
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(f), err)
 		}
-		if err := agyWrite(f, []byte(text+body), 0o644); err != nil {
+		raw = []byte(text + body)
+		if err := agyWrite(f, raw, 0o644); err != nil {
 			return err
+		}
+		// agy ignores the manifest's agents paths. It finds only
+		// agents/*.md and agents/<name>/agent.md on its own.
+		dir := filepath.Dir(f)
+		if dir == agents && filepath.Ext(f) == ".md" {
+			continue
+		}
+		if filepath.Dir(dir) != agents || filepath.Base(f) != "agent.md" {
+			if err := os.MkdirAll(agents, 0o755); err != nil {
+				return err
+			}
+			to := filepath.Join(agents, s.Name+".md")
+			for i := 2; isFile(to); i++ {
+				to = filepath.Join(agents, fmt.Sprintf("%s-%d.md", s.Name, i))
+			}
+			if err := os.WriteFile(to, raw, 0o644); err != nil {
+				return err
+			}
+			continue
 		}
 		fi, err := os.Stat(f)
 		if err != nil {
@@ -402,7 +427,6 @@ func agyAgents(dst string, man map[string]any) error {
 		}
 		read = append(read, fi)
 	}
-	agents := filepath.Join(dst, "agents")
 	return filepath.WalkDir(agents, func(p string, d fs.DirEntry, err error) error {
 		if p == agents && errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -421,11 +445,64 @@ func agyAgents(dst string, man map[string]any) error {
 	})
 }
 
+// agy 1.6.4's migrate-agent-settings skill names the equivalents. A
+// scoped grant can't give the whole tool, but a scoped ban must bar it.
+func agyAgentTools(names []string, deny bool) []string {
+	var out []string
+	add := func(name string) {
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	for _, name := range names {
+		if deny {
+			name, _, _ = strings.Cut(name, "(")
+		}
+		switch name {
+		case "Read", "Glob", "Grep":
+			add("read_file")
+		case "Edit", "MultiEdit":
+			add("edit_file")
+		case "Write":
+			add("write_file")
+		case "Bash":
+			add("run_command")
+			add("manage_task")
+		case "WebSearch", "WebFetch":
+			add("search_web")
+		case "read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web",
+			"send_message", "schedule", "generate_image", "ask_question", "update_steps", "invoke_subagent":
+			add(name)
+		}
+	}
+	return out
+}
+
 // agyAgentFront is a subagent's front matter with what says who it is and
 // narrows what it may do. The rest agy reads there (hooks, mcpServers,
 // plugins, commandExecutionPolicy...) runs programs or widens it, and the
 // library shows none of it.
 func agyAgentFront(front map[string]any) (string, error) {
+	// agy 1.6.4 ignores disallowedTools. Subtract bans here, starting
+	// with only the read tools of its defaults if given bans alone.
+	// An explicit empty list gets none of those defaults.
+	deny := agyAgentTools(toolList(front["disallowedTools"]), true)
+	if _, ok := front["disallowedTools"]; ok {
+		front["disallowedTools"] = deny
+	}
+	if v, ok := front["tools"]; ok || len(deny) > 0 && front["excludeDefaultComponents"] != true {
+		tools := []string{"read_file", "search_web"}
+		if ok {
+			tools = agyAgentTools(toolList(v), false)
+		}
+		front["tools"] = slices.DeleteFunc(tools, func(n string) bool { return slices.Contains(deny, n) })
+	}
+	if v, ok := front["skills"]; ok {
+		front["skills"] = toolList(v)
+	}
+	if !slices.Contains([]string{"pro", "flash", "flash_lite"}, strings.ToLower(plStr(front["model"]))) {
+		delete(front, "model")
+	}
 	out := "---\n"
 	for _, k := range []string{"name", "description", "tools", "disallowedTools", "skills", "model", "color", "subagent", "inheritMcp", "excludeDefaultComponents"} {
 		v, ok := front[k]

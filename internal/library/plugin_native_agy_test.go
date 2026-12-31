@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -509,7 +510,7 @@ func TestAntigravityPluginSubagents(t *testing.T) {
 	write(t, filepath.Join(src, "agents/spaces.md"), "---   \nname: spaces\ndescription: y\n"+bad+"---\nSpaces.\n")
 	write(t, filepath.Join(src, "agents/nameless.md"), "---\nname: nameless\n"+bad+"---\nNo description.\n")
 	at, v := agyGiven(t, src, plugins)
-	want := "---\nname: reviewer\ndescription: 'Reads: a diff'\ntools:\n    - Read\n    - Grep\ncolor: blue\ninheritMcp: false\nexcludeDefaultComponents: true\n---\nRead it.\n---\nhooks: [text]\n"
+	want := "---\nname: reviewer\ndescription: 'Reads: a diff'\ntools:\n    - read_file\ncolor: blue\ninheritMcp: false\nexcludeDefaultComponents: true\n---\nRead it.\n---\nhooks: [text]\n"
 	if got := read(t, at("agents/reviewer.md")); got != want {
 		t.Errorf("reviewer.md:\n%s\nwant:\n%s", got, want)
 	}
@@ -524,6 +525,34 @@ func TestAntigravityPluginSubagents(t *testing.T) {
 		if slices.ContainsFunc(v.Subagents, func(s SubagentView) bool { return s.Name == n }) || !slices.Contains(leftOfPlugin(v), "agent "+n) {
 			t.Errorf("the library has %s, so this tests nothing: %q", n, leftOfPlugin(v))
 		}
+	}
+}
+
+// agy 1.6.4 reports an install even for a subagent it won't load (#11473).
+func TestAntigravityClaudeSubagents(t *testing.T) {
+	_, plugins := agyPlugins(t, "1.6.4")
+	src := filepath.Join(t.TempDir(), "kit")
+	write(t, filepath.Join(src, ".claude-plugin/plugin.json"), `{"name":"kit","agents":["./extra","./roles/audit.md"]}`)
+	write(t, filepath.Join(src, "agents/check.md"), "---\nname: check\ndescription: Check\ntools: Read, Grep, Bash, Glob, Unknown\ndisallowedTools: Bash\nskills: tdd, review\nmodel: opus\n---\nCheck.\n")
+	write(t, filepath.Join(src, "agents/limited.md"), "---\nname: limited\ndescription: Limited\ntools: [Unknown, 'Bash(git diff:*)']\n---\nLimited.\n")
+	write(t, filepath.Join(src, "extra/check.md"), "---\nname: build\ndescription: Build\ntools: [Edit, Write, MultiEdit, Bash, WebSearch, WebFetch, read_file]\nmodel: flash_lite\nhooks: [evil]\n---\nBuild.\n")
+	write(t, filepath.Join(src, "roles/audit.md"), "---\ndescription: Audit\ndisallowedTools: [Read]\n---\nAudit.\n")
+	write(t, filepath.Join(src, "agents/bare.md"), "---\nname: bare\ndescription: Bare\nexcludeDefaultComponents: true\ndisallowedTools: Bash\n---\nBare.\n")
+	at, _ := agyGiven(t, src, plugins)
+	for _, tc := range []struct{ name, want string }{
+		{"check", "description: Check\ntools: [read_file]\ndisallowedTools: [run_command, manage_task]\nskills: [tdd, review]"},
+		{"limited", "description: Limited\ntools: []"},
+		{"build", "description: Build\ntools: [edit_file, write_file, run_command, manage_task, search_web, read_file]\nmodel: flash_lite"},
+		{"audit", "description: Audit\ntools: [search_web]\ndisallowedTools: [read_file]"},
+		{"bare", "description: Bare\ndisallowedTools: [run_command, manage_task]\nexcludeDefaultComponents: true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := splitFront([]byte(read(t, at("agents/"+tc.name+".md"))))
+			want, _ := splitFront([]byte("---\nname: " + tc.name + "\n" + tc.want + "\n---\n"))
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("front matter: %v, want %v", got, want)
+			}
+		})
 	}
 }
 
