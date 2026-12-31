@@ -22,6 +22,7 @@ import (
 // package.json naming it.
 func pluggedHome(t *testing.T, srcs ...string) string {
 	t.Helper()
+	plugin.Settle()
 	home := testenv.TempDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -45,6 +46,8 @@ func pluggedHome(t *testing.T, srcs ...string) string {
 	}
 	agentplug.Reload()
 	t.Cleanup(agentplug.Reload)
+	// Cached can still be starting the host or writing plugin-providers.json when the test ends (#11966).
+	t.Cleanup(plugin.Settle)
 	return home
 }
 
@@ -208,4 +211,30 @@ func containsOption(opts []Option, v string) bool {
 		}
 	}
 	return false
+}
+
+func TestPluggedHomeForgetsProviders(t *testing.T) {
+	t.Cleanup(plugin.Settle)
+	t.Run("listing", func(t *testing.T) {
+		pluggedHome(t, aiderSrc)
+		plugin.UseCached([]plugin.Provider{{ID: "aider"}})
+	})
+	if plugin.Answered() || plugin.Running() {
+		t.Error("plugin listing or host survived its test home")
+		plugin.Settle()
+	}
+	// Stand in for a Bun on PATH so Cached begins its background listing
+	// and writes plugin-host before failing to exec and entering backoff.
+	t.Setenv("MAGPIE_BUN", filepath.Join(t.TempDir(), "no-bun"))
+	t.Run("background refresh", func(t *testing.T) {
+		pluggedHome(t, aiderSrc)
+		a, err := Find("aider")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Field("model").Options(nil)
+	})
+	if plugin.Relisting() || plugin.Answered() || plugin.Running() {
+		t.Fatal("background plugin refresh survived its test home")
+	}
 }

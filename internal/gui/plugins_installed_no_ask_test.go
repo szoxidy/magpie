@@ -8,6 +8,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // The Plugins page's Installed list is what was added, each row naming the
@@ -29,11 +30,14 @@ import (
 // a plugins.json the test wrote.
 func pluginsSandbox(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	plugin.Settle()
+	dir := testenv.TempDir(t)
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	// Cached can still be starting the host or writing plugin-host / plugin-providers.json when the test ends (#11966).
+	t.Cleanup(plugin.Settle)
 	return appdir.Config()
 }
 
@@ -100,4 +104,35 @@ func namedFor(t *testing.T, spec string) bool {
 	}
 	t.Fatalf("%s isn't in the list", spec)
 	return false
+}
+
+func TestPluginsSandboxSettlesPlugins(t *testing.T) {
+	t.Cleanup(plugin.Settle)
+	t.Run("listing", func(t *testing.T) {
+		pluginsSandbox(t)
+		plugin.UseCached([]plugin.Provider{{ID: "acme", Spec: "@example/search"}})
+	})
+	if plugin.Answered() || plugin.Running() {
+		t.Error("plugin listing or host survived its sandbox")
+		plugin.Settle()
+	}
+	// Stand in for a Bun on PATH so Cached begins its background listing
+	// and writes plugin-host before failing to exec and entering backoff.
+	t.Setenv("MAGPIE_BUN", filepath.Join(t.TempDir(), "no-bun"))
+	t.Run("background refresh", func(t *testing.T) {
+		cfg := pluginsSandbox(t)
+		if err := os.MkdirAll(cfg, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfg, "plugins.json"),
+			[]byte(`{"plugins":[{"spec":"@example/search"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := libraryRead(nil, true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if plugin.Relisting() || plugin.Answered() || plugin.Running() {
+		t.Fatal("background plugin refresh survived its sandbox")
+	}
 }

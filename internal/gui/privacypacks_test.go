@@ -15,6 +15,7 @@ import (
 // A privacyRules plugin's categories reach Settings › Privacy & Security as one group
 // with a switch each, named in the page's language.
 func TestPrivacyGroupsFromRulePacks(t *testing.T) {
+	plugin.Settle()
 	sandboxHome(t)
 	dir := t.TempDir()
 	pkg := map[string]any{
@@ -48,6 +49,7 @@ func TestPrivacyGroupsFromRulePacks(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { os.Remove(plugin.ListPath()) })
+	t.Cleanup(plugin.Settle)
 
 	groups := privacyGroupsState("zh")
 	if len(groups) != 1 || groups[0].Name != "规则" || len(groups[0].Categories) != 2 {

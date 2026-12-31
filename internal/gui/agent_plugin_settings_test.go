@@ -11,6 +11,7 @@ import (
 	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // A plugin agent's settings reach the Agents page as the agent's own
@@ -18,7 +19,8 @@ import (
 // every language the plugin gave, its default (shown, never written),
 // and where it is written.
 func TestPluginAgentSettingsSentAsOwn(t *testing.T) {
-	home := t.TempDir()
+	plugin.Settle()
+	home := testenv.TempDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -41,6 +43,7 @@ export function connect({ gateway }) { return { base: gateway.v1 }; }
 	os.WriteFile(filepath.Join(home, ".split.json"), []byte(`{"unlisted": "upstream"}`), 0o644)
 	agentplug.Reload()
 	t.Cleanup(agentplug.Reload)
+	t.Cleanup(plugin.Settle)
 
 	a, err := agent.Find("split")
 	if err != nil {
