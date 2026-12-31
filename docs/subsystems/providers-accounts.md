@@ -1233,6 +1233,15 @@ user quota groups still count their listed ids (#8661).
 
 ## Constraints and failure behavior
 
+When the 30-second sign-in check is due, one caller of `rememberLogins`
+checks a fresh copy of the saved accounts against Claude Code, Codex
+(all homes) and Pi. An unchanged list takes no file lock (#11887).
+A change, including a due `Seen` update or the end of Pi's removal mark,
+is checked again under `loginsMu` and written from that second read.
+An explicit forced check still takes the lock. Pi rotation checks its
+own changes the same way (`syncPiReadBack`, `TestDueLookLocksOnlyForAChange`,
+`TestPiOwnLoginListed`, `TestPiOwnLoginRemovedStays`).
+
 The vendor's model list can name `modalities` as an object (`input`/`output`
 or Ark's `input_modalities`/`output_modalities`) or as a flat string array
 (#7901). `catalog.fetchPage` reads the flat array as inputs only when no

@@ -63,8 +63,8 @@ func TestLoginsMissedTogetherListedOnce(t *testing.T) {
 	}
 	runs := loginsRuns.Load()
 	dropHeld() // a write magpie made: what is held is listed anew
-	// a look at the agents' sign-ins is due, which the first list makes
-	// under logins.json's lock: a list alone takes none (#11204)
+	// Make a write due too, so the first list still needs the lock.
+	seenAgo(t, time.Hour)
 	loginsSeenAt.Store(0)
 	const n = 20
 	start := make(chan struct{})

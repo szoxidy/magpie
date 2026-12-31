@@ -252,9 +252,10 @@ func lockPi(path string) (func(), error) {
 // piReadBack brings the saved account pi uses up to pi's tokens, takes
 // the mark off one pi no longer uses (pi signed in to another, or out),
 // and saves the account pi was signed in to by the user themselves
-// (addPiOwn). Run under loginsMu with ls read under it; true when ls
-// changed. A file that doesn't read changes nothing: pi may be writing it.
-func piReadBack(ls []savedLogin) ([]savedLogin, bool) {
+// (addPiOwn). A look on a private copy reports any write needed. Under
+// loginsMu it updates the removal record and reports changes to ls alone.
+// A file that doesn't read changes nothing: pi may be writing it.
+func piReadBack(ls []savedLogin, look bool) ([]savedLogin, bool) {
 	path := PiAuthPath()
 	if path == "" {
 		return ls, false
@@ -274,12 +275,14 @@ func piReadBack(ls []savedLogin) ([]savedLogin, bool) {
 		changed = true
 	}
 	if !ok {
-		dropPiOwnRemoved(nil)
-		return ls, changed
+		pending := dropPiOwnRemoved(nil, look)
+		return ls, changed || pending
 	}
 	i := pickSaved(ls, func(l savedLogin) bool { return l.Agent == "codex" && piSameAccount(l, c) })
 	if i < 0 {
-		dropPiOwnRemoved(&c)
+		if dropPiOwnRemoved(&c, look) {
+			return ls, true
+		}
 		ls, added := addPiOwn(ls, c)
 		return ls, changed || added
 	}

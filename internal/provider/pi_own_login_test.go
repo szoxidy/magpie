@@ -74,9 +74,18 @@ func TestPiOwnLoginListed(t *testing.T) {
 		t.Fatalf("renewed %v to list it", refreshes())
 	}
 
+	locks := countLoginLocks(t)
+	syncPiReadBack()
+	if n := locks.Load(); n != 0 {
+		t.Fatalf("reading Pi's unchanged sign-in took %d locks", n)
+	}
+
 	// signed in to another account in Pi: the first stays, the second joins
 	piSignsIn(t, path, "two@example.com", "acct-two", "r-two")
-	rememberLogins(true)
+	syncPiReadBack()
+	if n := locks.Load(); n != 1 {
+		t.Fatalf("saving Pi's other sign-in took %d locks, want 1", n)
+	}
 	first, ok1 := savedCodexRow("own@example.com")
 	second, ok2 := savedCodexRow("two@example.com")
 	if !ok1 || first.Pi || !ok2 || !second.Pi {
@@ -149,7 +158,12 @@ func TestPiOwnLoginRemovedStays(t *testing.T) {
 	_ = os.WriteFile(codexAsidePath(), rec, 0o600)
 
 	piSignsOut(t, path)
-	rememberLogins(true)
+	locks := countLoginLocks(t)
+	loginsSeenAt.Store(0)
+	rememberLogins(false)
+	if n := locks.Load(); n != 1 {
+		t.Fatalf("forgetting Pi's removal mark took %d locks, want 1", n)
+	}
 	piSignsIn(t, path, "own@example.com", "acct-own", "r-own-3")
 	rememberLogins(true)
 	if l, ok := savedCodexRow("own@example.com"); !ok || !l.Pi {

@@ -135,10 +135,13 @@ func syncPiReadBack() {
 	if discoveryOff() || PiAuthPath() == "" {
 		return
 	}
+	if _, change := piReadBack(slices.Clone(freshLogins()), true); !change {
+		return
+	}
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	ls := readLogins()
-	if ls, changed := piReadBack(ls); changed {
+	if ls, changed := piReadBack(ls, false); changed {
 		if err := writeLogins(ls); err == nil {
 			loginsSeenAt.Store(0)
 		}

@@ -33,7 +33,7 @@ func piProfileEmail(claims map[string]any) string {
 // the user removed it (or every ChatGPT account) from magpie. It is off
 // for magpie's requests beside other accounts, as one found in another of
 // Codex's folders is, and on when it is the only one magpie has, as
-// Codex's own sign-in would be. Run under loginsMu.
+// Codex's own sign-in would be.
 func addPiOwn(ls []savedLogin, c piCred) ([]savedLogin, bool) {
 	if c.Refresh == "" || accountRemoved("codex") || piOwnRemoved(c) {
 		return ls, false
@@ -125,16 +125,20 @@ func keepPiOwnRemoved(l savedLogin) error {
 }
 
 // dropPiOwnRemoved forgets that record, unless it is of the account of
-// pi's login c (nil: pi is signed out).
-func dropPiOwnRemoved(c *piCred) {
+// pi's login c (nil: pi is signed out). A look only reports a pending edit.
+func dropPiOwnRemoved(c *piCred, look bool) bool {
 	codexAsideMu.Lock()
 	m, err := readCodexAside()
 	codexAsideMu.Unlock()
 	key := filepath.Clean(PiAuthPath())
 	if err != nil || m[key] == "" || c != nil && piOwnRemoved(*c) {
-		return
+		return false
+	}
+	if look {
+		return true
 	}
 	_ = editCodexAside(func(m map[string]string) { delete(m, key) })
+	return false
 }
 
 // piAuthNow is pi's auth.json at path (readPiAuth), and whether it is

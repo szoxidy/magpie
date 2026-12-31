@@ -1237,15 +1237,15 @@ func sameRefresh(x, y json.RawMessage) bool {
 		a.Tokens.RefreshToken != "" && a.Tokens.RefreshToken == b.Tokens.RefreshToken
 }
 
-// rememberLogins saves the accounts the agents are signed in to now. The
-// copy of an active account is only a bookmark: the agent keeps refreshing
-// its own, and a switch saves that fresher one first.
 // accountRemoved: the user removed the agent's account from magpie, which
 // then neither saves its sign-ins nor keeps them renewed.
 func accountRemoved(agent string) bool {
 	return slices.ContainsFunc(storedFile().Providers, func(p Provider) bool { return p.ID == agent && p.Hidden })
 }
 
+// rememberLogins saves the accounts the agents are signed in to now. The
+// copy of an active account is only a bookmark: the agent keeps refreshing
+// its own, and a switch saves that fresher one first.
 func rememberLogins(force bool) {
 	if settings.AccountDiscoveryOff() {
 		return
@@ -1254,24 +1254,43 @@ func rememberLogins(force bool) {
 	// first, every ask (each list of accounts, each page's read) made and
 	// locked logins.json.lock, ~370 times in a start's first 25s on
 	// Windows, where an antivirus' filter driver works on each (#1665)
-	if !force && !loginsLookDue() {
-		return
+	var look int64
+	if !force {
+		// Only one of the requests due the same look makes it. Claim it
+		// before reading so an invalidation during the read still stands.
+		last := loginsSeenAt.Load()
+		if !loginsLookDue() {
+			return
+		}
+		look = time.Now().UnixNano()
+		if !loginsSeenAt.CompareAndSwap(last, look) {
+			return
+		}
+		if _, change := loginChanges(freshLogins(), true); !change {
+			return
+		}
 	}
-	// Claude Code's sign-in is read before the lock, which every request
-	// takes (Accounts): on a Mac it is a keychain read, which waits for a
-	// prompt's answer (keychainHold) when one is up. liveLogin below has
-	// it from claudeCredential's cache then (#9846).
-	if !accountRemoved("claude") && !claudeApart("claude") {
+	// A forced look skipped the first read. Warm Claude Code's keychain
+	// before taking the lock so a prompt doesn't hold it (#9846).
+	if force && !accountRemoved("claude") && !claudeApart("claude") {
 		claudeCredential()
 	}
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	// another ask may have looked while this one waited for the lock
-	if !force && !loginsLookDue() {
+	if !force && loginsSeenAt.Load() != look && !loginsLookDue() {
 		return
 	}
 	loginsSeenAt.Store(time.Now().UnixNano())
-	was := readLogins()
+	was := sharedLogins()
+	if ls, change := loginChanges(was, false); change {
+		_ = writeLoginsTold(ls, !sameButSeen(was, ls))
+	}
+}
+
+// A look only asks whether the accounts or Pi's removal record need a
+// write. Make the change from a fresh read under loginsMu (#11887).
+func loginChanges(was []savedLogin, look bool) ([]savedLogin, bool) {
 	ls := slices.Clone(was)
 	now := time.Now().UTC().Truncate(time.Second)
 	changed := false
@@ -1319,15 +1338,16 @@ func rememberLogins(force bool) {
 	// the account pi's own login uses, brought up to the tokens pi
 	// renewed it to (pi_login.go), or saved when it is one the user
 	// signed pi in to themselves (pi_own_login.go)
-	if kept, moved := piReadBack(ls); moved {
+	if kept, moved := piReadBack(ls, look); moved {
+		if look {
+			return nil, true
+		}
 		ls, changed = kept, true
 	}
 	// every magpie run from a terminal is a new process, which the 30
 	// seconds above don't hold for: one that would only move Seen on, and
 	// that recently, writes nothing (#1674)
-	if changed && !onlySeenMoved(was, ls, now) {
-		_ = writeLoginsTold(ls, !sameButSeen(was, ls))
-	}
+	return ls, changed && !onlySeenMoved(was, ls, now)
 }
 
 // seenEvery is how often an account still signed in has the time it was
