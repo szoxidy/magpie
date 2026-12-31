@@ -8,6 +8,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { inEditor } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -56,14 +57,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.goto("http://magpie.test/?view=providers");
       await page.locator(".row.provider", { hasText: "Claude" }).click();
       const label = await page.evaluate(() => t("Import accounts from a file…"));
-      await page.locator(".editor .accts .acc.add").filter({ hasText: label }).click();
+      const add = page.locator(".editor .accts .acc.add").filter({ hasText: label });
+      await inEditor(page, add);
+      await add.click();
       const box = page.locator(".signing.import"), note = box.locator(".tt > .s").nth(1);
       assert.equal(await note.innerText(), warning[lang], "the warning must distinguish a setup-token from a renewable sign-in");
       assert.equal(await box.locator(".import-access-only").count(), 0, "Claude does not offer Codex's access-only option");
       const setup = "sk-ant-oat01-fixture-setup-only";
       await box.locator("textarea").fill(setup);
       assert.equal(await note.innerText(), warning[lang]);
-      await box.locator("button.primary").click();
+      // On a phone the focused textarea can be several lines below Import.
+      // The editor puts back a scroll made by click() itself. Wheel as a
+      // reader would and check the button is reachable before the click.
+      const submit = box.locator("button.primary");
+      await inEditor(page, submit);
+      assert.ok(await submit.evaluate((button) => {
+        const r = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }), "Import is in sight and uncovered after wheeling the editor");
+      await submit.click();
       await box.locator(".results").waitFor();
       assert.deepEqual(posted, [{ agent: "claude", files: [setup] }]);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
