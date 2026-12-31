@@ -20,6 +20,20 @@ func TestGroupTemplateCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, templates, ok := strings.Cut(groupUsage, "magpie group template [kind]")
+	if !ok {
+		t.Fatal("no template help")
+	}
+	templates, _, _ = strings.Cut(templates, "\n  magpie ")
+	for _, k := range provider.TemplateKinds {
+		if !strings.Contains(templates, k+" (") {
+			t.Errorf("template help omits %s", k)
+		}
+	}
+	_, dynamic, _ := strings.Cut(out, provider.TemplateNames[provider.TemplateDynamic])
+	if !strings.HasPrefix(dynamic, "\n  match: [\"*\"]\n") || !strings.Contains(out, "a/m → b/vendor/m") {
+		t.Errorf("want the dynamic pool and fixed members, got %q", out)
+	}
 	for _, k := range provider.TemplateKinds {
 		if !strings.Contains(out, k) {
 			t.Errorf("list said %q, no %s", out, k)

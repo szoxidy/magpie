@@ -94,9 +94,11 @@ const groupUsage = `usage:
                                           to the strongest model, easy ones to a cheap one, a classifier telling
                                           them apart), thrifty (a cheap model first, the strongest for high
                                           reasoning or when the cheap ones fail), steady (the strongest model of
-                                          each of up to three providers, each behind the other), dynamic (every
-                                          chat model in one pool, routed dynamically). A name or id in use is
-                                          numbered, never replaced
+                                          each of up to three providers, each behind the other), plan (as steady,
+                                          with subscriptions and token plans before pay-as-you-go), fast (as
+                                          steady, fastest recent provider first), even (the strongest model
+                                          from up to four providers in turn), dynamic (every chat model in one
+                                          pool, routed dynamically). A name or id in use is numbered, never replaced
   magpie group share <id> [--title <t>] [--about <text>] [--by <name>] [--unlisted]
                                           share a group at a usemagpie.ai/g/… link: listed on usemagpie.ai/groups,
                                           or --unlisted, opened only by its link. Its models, routing and rules
@@ -1902,7 +1904,12 @@ func templateCmd(rest []string) error {
 				fmt.Println("  " + muted.Render("can't be made: "+tp.Why))
 				continue
 			}
-			fmt.Println("  " + strings.Join(tp.Group.Members, " → "))
+			if len(tp.Group.Members) > 0 {
+				fmt.Println("  " + strings.Join(tp.Group.Members, " → "))
+			}
+			if len(tp.Group.Match) > 0 {
+				fmt.Printf("  match: %q\n", tp.Group.Match)
+			}
 			if tp.Group.Classifier != "" {
 				fmt.Println("  " + muted.Render("classifier "+strings.Join(tp.Group.Classifiers(), ", ")))
 			}

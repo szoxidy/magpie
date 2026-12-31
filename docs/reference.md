@@ -3007,6 +3007,10 @@ each of these groups ordered by the share used.
   model, else the model list's. The Routing page says why the first went
   first: "Composer 2.5's 200K context window is the smallest that holds
   this request".
+- **Manual** (routing groups only, `routing=manual`) sends every request to
+  the member set with `pick=provider/model`. With no pick or one that has
+  left the group, it uses the first member. It never tries another member
+  on failure.
 - **Dynamic** (routing groups only): as each new turn begins, the group's
   classifier rates how hard it is (0 to 3) and what kind of task it is,
   and the turn goes to the member that fits it best by speed, health,

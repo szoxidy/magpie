@@ -137,6 +137,7 @@ A group is several models, from one provider or many, that an agent picks as one
 | Free quota by expiry `expiring` | Groups only. The accounts on a free plan, or whose model costs nothing there, first, the one whose free quota is lost soonest first: at its next reset, or when its credits expire if sooner. For an account that also has weekly or monthly quota, its 5-hour reset doesn’t count. A paid one is used only when no free one has quota left, the paid in Quota first’s order. |
 | Free, then cheapest `free-cheap` | Groups only. The accounts on a free plan, or whose model costs nothing there, first, the one whose free quota is lost soonest first, as Free quota by expiry tells it. Once no free one has quota left, the member whose model costs least now, priced as Cheapest first prices it; of those that cost the same, the one whose allowance renews or expires soonest. One with no known price goes after the priced ones, and a used-up one last. |
 | Small context first `fit` | Groups only. Each request goes to the member with the smallest context window that holds it, so the big ones are kept for long requests. A member whose window the request is longer than is left out, as under every routing. Members of one size go as Quota first orders them, and one whose window isn’t known goes last. |
+| Manual `manual` | Groups only. Set `routing=manual` and `pick=provider/model` to use only that member. If the pick is missing or no longer in the group, the first member is used. |
 | Dynamic `dynamic` | Groups only. As each new turn begins, the group’s classifier rates how hard it is and what kind of task, and the turn goes to the member that fits it best by speed, health, quota left and what the vendor has cached of the conversation, at a reasoning effort picked for it. magpie sorts the members into Frontier, Workhorse and Fast from their prices, reasoning and size. If the classifier fails or is slow, magpie judges the turn itself and it goes on. The agent’s tool calls stay on the turn’s model, which moves on when the conversation outgrows its context window. Under Dynamic policy: Objective (Balanced, Quality first, Quota saver, Speed first), Minimum tier, Auto-escalate, a tier up with more reasoning after a turn that looped or when you say the last answer didn’t work, and Side-call offload, which sends compaction, titles and small subagents to Fast without asking the classifier. The group’s rules wait while it is on Dynamic. |
 
 | Stays | How long a conversation stays with the account or key that answered it |
@@ -9266,6 +9267,9 @@ The same group in `~/.config/magpie/providers.json` (under `"groups"`):
 - **smart.** : hard turns to the strongest model, easy ones to a cheap one, a classifier telling them apart.
 - **thrifty.** : a cheap model first, the strongest for high reasoning or when the cheap ones fail.
 - **steady.** : the strongest model of each of up to three providers, each behind the other.
+- **plan.** : the strongest model from each of up to three providers, using subscriptions and token plans before pay-as-you-go.
+- **fast.** : the same models as steady, starting with the provider that has answered fastest lately.
+- **even.** : the strongest model from up to four providers that offer it, taking their keys and accounts in turn.
 - **dynamic.** : every chat model you have in one pool, routed by Dynamic.
 
 ```

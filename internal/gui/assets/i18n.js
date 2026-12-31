@@ -16699,7 +16699,7 @@ const I18N = {
     "Model speed": "モデルの速度",
     "Fastest": "最速",
     "Deliberate": "ゆっくり",
-    "Balanced": "標準",
+    "Balanced": "バランス重視",
     "The quick panel already uses this shortcut": "このショートカットはクイックパネルで使用中です",
     "Routing strategies": "ルーティング戦略",
     "The routings besides Quota first: In order, Until used up, In turn, Least used first, Use before expiry, By weight, Free first, Speed first and Cheapest first": "枠優先以外のルーティング：順番、使い切ってから次へ、交互、使用量が最少のものを優先、期限前に使い切る、重み付け、無料優先、速度優先、最安優先",
