@@ -2,6 +2,8 @@ package filememo
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +12,38 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+// A file emptied without changing its stamp still needs parsing (#11882).
+func TestEmptyFileWithSameModTime(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	at := time.Date(2001, 1, 1, 12, 0, 0, 0, time.UTC)
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parse := func(b []byte) (map[string]int, error) {
+		var config map[string]int
+		err := json.Unmarshal(b, &config)
+		return config, err
+	}
+	write(`{"port":3425}`)
+	if got, err := Read("json", p, parse); err != nil || got["port"] != 3425 {
+		t.Fatal(got, err)
+	}
+	write("")
+	var syntax *json.SyntaxError
+	if got, err := Read("json", p, parse); !errors.As(err, &syntax) {
+		t.Errorf("Read of empty JSON = %v, %v", got, err)
+	}
+	if got, err := ReadNow("json", p, parse); !errors.As(err, &syntax) {
+		t.Errorf("ReadNow of empty JSON = %v, %v", got, err)
+	}
+}
 
 // A file written just now is read again on each read and compared with
 // the bytes parsed, into a buffer kept for it: a new one each time was

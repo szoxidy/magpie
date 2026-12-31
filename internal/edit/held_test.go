@@ -1,6 +1,7 @@
 package edit
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -59,6 +60,29 @@ func TestHeldReadIsNotWhatAWriteIsMadeFrom(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSetJSONAfterTruncate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	old := time.Now().Add(-time.Hour)
+	writeAged(t, path, `{"port":3425}`, old)
+	release := filememo.Hold()
+	defer release()
+	if b, err := Read(path); err != nil || len(b) == 0 {
+		t.Fatal(string(b), err)
+	}
+	writeAged(t, path, "", old)
+	if err := SetJSON(path, KV{"ours", 2}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]int
+	if err := json.Unmarshal(b, &got); err != nil || len(got) != 1 || got["ours"] != 2 {
+		t.Fatalf("after editing the empty file: %q, %v", b, err)
 	}
 }
 

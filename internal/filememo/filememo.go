@@ -325,7 +325,8 @@ func read[T any](kind, path string, parse func([]byte) (T, error), held bool) (T
 	if err != nil {
 		return zero, err
 	}
-	if ok && e.mod.Equal(fi.ModTime()) && bytes.Equal(b, e.raw) {
+	// A settled file's discarded bytes would compare equal to an empty file.
+	if ok && e.raw != nil && e.mod.Equal(fi.ModTime()) && bytes.Equal(b, e.raw) {
 		settle(key, e)
 		return cast[T](e.v), nil
 	}
