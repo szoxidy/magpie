@@ -1097,7 +1097,7 @@ test("a wall build that can't read the plugins' repository fails, which stops th
   try {
     const site = join(tmp, "site");
     mkdirSync(site);
-    for (const f of ["credits-cli.mjs", "credits.mjs", "entry.mjs", "cards.js", "groups.js", "package.json"]) writeFileSync(join(site, f), readFileSync(new URL(f, import.meta.url)));
+    for (const f of ["credits-cli.mjs", "credits.mjs", "entry.mjs", "cards.js", "groups.js", "report.js", "package.json"]) writeFileSync(join(site, f), readFileSync(new URL(f, import.meta.url)));
     const env = { ...process.env, GH_TOKEN: "none", GITHUB_TOKEN: "none", HTTPS_PROXY: "http://127.0.0.1:9", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.com",
       GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${join(tmp, "missing")}.insteadOf`, GIT_CONFIG_VALUE_0: PLUGINS_GIT };
     for (const a of [["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "gateway: a fix"], ["tag", "v0.1.1"]]) execFileSync("git", a, { cwd: site, env });

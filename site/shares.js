@@ -34,6 +34,7 @@
 // go up before its row points at them, and the version before is deleted
 // after, so a viewer never meets half a version.
 
+import { reportLink, reportCopy, REPORT_STYLE } from "./report.js";
 import * as Live from "./live.js";
 import { parseRules } from "./livedb.js";
 import { madeOnce, callerOf } from "./groups.js";
@@ -84,7 +85,6 @@ const MAX_CAPS = 64 << 10;
 const PAGE = "index.html";
 // what the frame lets the page do, as magpie's own artifactPageCSP
 const SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads";
-const REPORT_TO = "yetoneful@gmail.com";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, token TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, version INTEGER NOT NULL, files TEXT NOT NULL, bytes INTEGER NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL)",
@@ -662,7 +662,7 @@ export async function page(req, env) {
   const cfg = invited ? { id: m[1], key, path: rest } : { id: m[1], key };
   // the comments' places are on the page itself, not on a file of its
   if (!sub) cfg.main = true;
-  const report = `mailto:${REPORT_TO}?subject=${encodeURIComponent("Report a shared page: " + m[1])}&body=${encodeURIComponent(shareURL(m[1]) + "\n\nWhat's wrong with it:\n")}`;
+  const report = reportLink("Report", "Report a shared page: " + m[1], shareURL(m[1]));
   const said = invited ? HIDDEN : row;
   const title = esc(said.title), desc = esc(said.description || "");
   const html = `<!doctype html>
@@ -697,10 +697,12 @@ a:hover,.me:hover{color:var(--fg)}
 html[data-theme="dark"] .brand img{filter:invert(1)}
 html[data-theme="light"] .brand img{filter:none}
 iframe{flex:1;width:100%;border:0;margin:0 auto;display:block}
+${REPORT_STYLE}
+header .report-box div { position:absolute; top:41px; right:8px; z-index:10; width:min(260px, 85vw); background:var(--bg); border:1px solid var(--line); border-radius:10px; }
 ${live ? LIVE_CSS : ""}${comments ? COMMENTS_CSS : ""}</style>
 </head>
 <body>
-${embed ? "" : `<header><h1 title="${title}">${title}</h1>${live ? `<span class="peers" hidden></span><button class="follow-tag" type="button" hidden></button>${comments ? `<button class="cmt-btn" type="button" hidden></button>` : ""}${own ? `<button class="remix-btn" type="button" hidden>Remix</button><button class="qr-btn" type="button" hidden>QR</button>` : ""}<button class="more-btn" type="button" hidden aria-label="More">⋯</button><button class="me" type="button" hidden></button>` : ""}<a class="brand" href="${SITE}/" target="_blank" rel="noopener"><img src="${SITE}/img/magpie-small.svg" alt="">magpie</a><a class="report" href="${esc(report)}">Report</a></header>\n`}${comments && !embed ? `<div class="stage"><div class="view">` : ""}<iframe${invited ? "" : ` src="${esc(live ? src + "#magpie-share=" + key : src)}"`} title="${title}" sandbox="${SANDBOX}" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
+${embed ? "" : `<header><h1 title="${title}">${title}</h1>${live ? `<span class="peers" hidden></span><button class="follow-tag" type="button" hidden></button>${comments ? `<button class="cmt-btn" type="button" hidden></button>` : ""}${own ? `<button class="remix-btn" type="button" hidden>Remix</button><button class="qr-btn" type="button" hidden>QR</button>` : ""}<button class="more-btn" type="button" hidden aria-label="More">⋯</button><button class="me" type="button" hidden></button>` : ""}<a class="brand" href="${SITE}/" target="_blank" rel="noopener"><img src="${SITE}/img/magpie-small.svg" alt="">magpie</a>${report}</header>\n`}${comments && !embed ? `<div class="stage"><div class="view">` : ""}<iframe${invited ? "" : ` src="${esc(live ? src + "#magpie-share=" + key : src)}"`} title="${title}" sandbox="${SANDBOX}" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
 ${comments && !embed ? `<div class="pins"></div></div>${COMMENTS_MARKUP}</div>
 ` : ""}${live ? `<div class="more-menu" hidden><button class="theme-btn" type="button">Theme: Auto</button><button class="width-btn" type="button">Width: Full</button><button class="src-btn" type="button">View source</button><button class="access-btn" type="button" hidden>Manage access</button></div>
 <div class="gate" hidden><div class="gate-card"><h2>Access required</h2><p class="gate-msg">This shared artifact is invite-only.</p><form class="gate-form"><input class="gate-note" maxlength="300" placeholder="Note for the owner (optional)"><button type="submit">Request access</button></form></div></div>
@@ -709,7 +711,7 @@ ${comments && !embed ? `<div class="pins"></div></div>${COMMENTS_MARKUP}</div>
 <div class="remix-modal" hidden><div class="remix-card"><h3>Remix in Magpie</h3><p class="remix-hint">Open directly in your local Magpie or copy the CLI command.</p><code class="remix-cmd"></code><div class="remix-acts"><a class="remix-open" href="#">Open in Magpie</a><button class="remix-copy" type="button">Copy CLI</button><button class="remix-dl" type="button">Download HTML</button><button class="remix-close" type="button">Close</button></div></div></div>
 <div class="access-modal" hidden><div class="access-card"><div class="access-head"><strong>Share Access</strong><button class="access-close" type="button">Close</button></div><div class="access-body"></div></div></div>
 <form class="sheet" hidden><input class="nm" maxlength="40" autocomplete="nickname" placeholder="Name others see" required><input class="em" type="email" maxlength="254" autocomplete="email" placeholder="Email, to sign in on any device" hidden><input class="cd" maxlength="6" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" placeholder="Code from the email" hidden><button type="submit">Join</button><button class="out" type="button" hidden>Sign out</button></form>
-<script nonce="${nonce}">var __name = (f) => f, qrMatrix = ${qrMatrix.toString()}${comments ? `, talk = ${talk.toString()}` : ""};(${shell.toString()})(${JSON.stringify(cfg).replace(/</g, "\\u003c")})</script>
+<script nonce="${nonce}">var __name = (f) => f, reportCopy = ${reportCopy.toString()}, qrMatrix = ${qrMatrix.toString()}${comments ? `, talk = ${talk.toString()}` : ""};(${shell.toString()})(${JSON.stringify(cfg).replace(/</g, "\\u003c")})</script>
 ` : ""}</body>
 </html>
 `;
@@ -930,7 +932,11 @@ export function shell(cfg) {
   mail.placeholder = MAIL;
   digits.placeholder = CODE;
   sheet.querySelector(".out").textContent = OUT;
-  document.querySelector(".report").textContent = { en: "Report", zh: "举报", "zh-tw": "檢舉", ja: "報告", de: "Melden" }[lang];
+  const report = document.querySelector(".report");
+  if (report) {
+    report.textContent = { en: "Report", zh: "举报", "zh-tw": "檢舉", ja: "報告", de: "Melden" }[lang];
+    reportCopy(lang);
+  }
   let pending = null; // an emailed code's challenge, and the name typed
   // tab keeps what the browser won't (its cookies are blocked, or it has
   // no room) in this history entry: a page loaded again still has it, and

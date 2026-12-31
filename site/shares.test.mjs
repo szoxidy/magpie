@@ -505,12 +505,17 @@ test("shares: live shared page includes shell parity controls while static page 
   const stat = await share(s, [["index.html", PAGE]], { title: "Static" });
   const statHtml = await (await page(req("GET", `/a/${stat.id}`), s.env)).text();
   assert.doesNotMatch(statHtml, /<script/);
+  assert.match(statHtml, /<summary[^>]*>Report<\/summary>[\s\S]*?value="yetoneful@gmail\.com"/);
+  assert.ok(statHtml.includes("mailto:yetoneful@gmail.com?subject=Report%20a%20shared%20page%3A%20" + stat.id));
+  const embed = await (await page(req("GET", `/a/${stat.id}?embed=1`), s.env)).text();
+  assert.doesNotMatch(embed, /mailto:|yetoneful@gmail\.com/);
 
   // Live-enabled share: emits theme, width, source, remix, access controls & modals
   s.env.LIVE = { get: () => ({ fetch: async () => new Response("{}") }) };
   s.env.LIVE_KEY = "test-live-key-0123456789";
   const liveShare = await share(s, [["index.html", PAGE]], { title: "Live App", capabilities: { db: {} } });
   const liveHtml = await (await page(req("GET", `/a/${liveShare.id}`), s.env)).text();
+  assert.match(liveHtml, /<summary[^>]*>Report<\/summary>[\s\S]*?value="yetoneful@gmail\.com"/);
   for (const cls of ["theme-btn", "width-btn", "src-btn", "remix-btn", "access-btn", "src-modal", "remix-modal", "access-modal"]) {
     assert.ok(liveHtml.includes(cls), `live page missing ${cls}`);
   }

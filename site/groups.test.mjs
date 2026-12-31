@@ -601,6 +601,8 @@ test("groups: a group's page shows its models, routing and rules, escaped, with 
   assert.match(html, /<meta property="og:description" content="A routing group for magpie: anthropic\/claude-opus-4-6 → openai\/gpt-5.5 → deepseek\/deepseek-v4">/);
   assert.match(html, /og:image" content="https:\/\/usemagpie.ai\/img\/og.png"/);
   assert.match(html, /mailto:yetoneful@gmail.com\?subject=Report%20a%20shared%20routing%20group%3A%20/);
+  assert.match(html, /<summary[^>]*>Report<\/summary>[\s\S]*?value="yetoneful@gmail\.com"/);
+  assert.ok(html.includes(encodeURIComponent("https://usemagpie.ai/g/" + got.id + "\n\n")));
   assert.equal(html.includes('name="robots"'), false);
   // the text to copy is the shared group itself, without what the app
   // never shares

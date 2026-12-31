@@ -493,6 +493,7 @@ test("library: a rule's page shows its name, files and text, escaped, with Open 
   assert.match(html, new RegExp(`<meta property="og:url" content="https://usemagpie.ai/r/${got.id}">`));
   assert.match(html, /og:image" content="https:\/\/usemagpie.ai\/img\/og.png"/);
   assert.match(html, /mailto:yetoneful@gmail.com\?subject=Report%20shared%20rule%3A%20/);
+  assert.match(html, /<summary[^>]*>Report<\/summary>[\s\S]*?value="yetoneful@gmail\.com"/);
   assert.equal(html.includes('name="robots"'), false);
   assert.ok(html.includes('href="/rules"'));
   assert.doesNotMatch(html, /<nav[\s>]/);
@@ -539,6 +540,8 @@ test("library: instructions' page speaks the browser's language; an unlisted one
   assert.match(zh, /<h2>指令<span>/);
   assert.ok(zh.includes("更多指令"));
   const ja = await (await page(req("GET", `/i/${got.id}?lang=ja`, { lang: "zh-CN" }), s.env)).text();
+  assert.match(ja, /<summary[^>]*>報告<\/summary>[\s\S]*?value="yetoneful@gmail\.com"/);
+  assert.ok(ja.includes("Report%20shared%20instructions%3A%20" + got.id));
   assert.match(ja, /magpie で開く/);
   assert.ok(ja.includes('href="/instructions?lang=ja"'));
   const en = await (await page(req("GET", `/i/${got.id}`, { lang: "fr-FR,de" }), s.env)).text();

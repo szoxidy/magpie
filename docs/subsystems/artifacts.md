@@ -1506,6 +1506,12 @@ usemagpie.ai only; the user can also share a page
 opens for anyone with its link on magpieusercontent.com ([internal/artifact/share.go](../../internal/artifact/share.go),
 [site/shares.js](../../site/shares.js)).
 
+Report in the header shows the address and a mail link with the share's
+own URL. A static page needs no script to reveal or select the address.
+Live pages, shared groups, rules and instructions also offer Copy, which
+selects the address if the clipboard is blocked ([report.js](../../site/report.js)).
+An embedded frame has no header.
+
 A page's server code, an endpoint's handler or a server's reducers, stays on
 the computer ([internal/artifact/servercode.go](../../internal/artifact/servercode.go)).
 magpie leaves it out of what it sends, and sends the capability naming the

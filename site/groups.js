@@ -54,6 +54,8 @@
 // hashes), kept only hashed and for an hour, to hold each one to RATE
 // shares or updates an hour, and ASK_RATE reports and likes.
 
+import { reportLink, reportCopy, REPORT_STYLE } from "./report.js";
+
 const SITE = "https://usemagpie.ai";
 export const MARK = "routing-group";
 export const MAX_FORMAT = 2; // the newest SharedGroup version this side knows
@@ -86,7 +88,6 @@ const DEVICE = /^[0-9a-f]{32}$/;
 const MEMBER = /^[^\s<>"]+$/;
 const WEEK = 7 * 864e5;
 const KEEP = 30 * 864e5;
-const REPORT_TO = "yetoneful@gmail.com";
 // a link, or a name that reads as one, in the words beside a group: they
 // are shown on the site's own pages, so they carry no ads
 const LINK = /https?:\/\/|www\.|[a-z0-9-]+\.(com|net|org|io|ai|cn|xyz|top|cc|me|app|dev|co|vip|pro|site|shop|link)\b/i;
@@ -1198,7 +1199,7 @@ ${indexTag(canonical)}
 <meta property="og:description" content="${description}">
 ${og.url ? `<meta property="og:url" content="${og.url}">\n` : ""}<meta property="og:image" content="https://usemagpie.ai/img/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<style>${STYLE}</style>
+<style>${STYLE}${REPORT_STYLE}</style>
 </head>
 <body>
 ${body}
@@ -1291,7 +1292,7 @@ ${got.more ? `<a class="next" href="${esc(link({ page: qy.page + 1 }))}">${esc(t
   const rules = Array.isArray(g.rules) ? g.rules.filter((x) => x && typeof x === "object" && x.pause !== true) : [];
   const shortChain = members.slice(0, 6).join(" → ") + (members.length > 6 ? " …" : "");
   const description = esc(fill(t.desc, shortChain || match.join(", ")));
-  const report = `mailto:${REPORT_TO}?subject=${encodeURIComponent("Report a shared routing group: " + id)}&body=${encodeURIComponent(groupURL(id) + "\n\nWhat's wrong with it:\n")}`;
+  const report = reportLink(esc(t.report), "Report a shared routing group: " + id, groupURL(id), lang);
   const how = wayOf(lang, routing);
   const numbered = ["", "order", "drain", "pace-drain"].includes(routing);
   // the stage: the agent, magpie and the rules, each turn carried to the
@@ -1340,9 +1341,9 @@ ${r.author ? `<p class="sub">${esc(fill(t.by, r.author))}</p>\n` : ""}${r.descri
 <div class="actions"><a class="btn" href="magpie://group?id=${id}"><img class="bird-inv" src="/img/magpie-small.svg" alt="">${esc(t.open)}</a><a class="btn ghost" href="/#get">${esc(t.download)}</a></div>
 <p class="counts">${counts}</p>
 <details><summary>${esc(t.text)}</summary><pre id="text">${esc(JSON.stringify(shared, null, 2))}</pre><button class="btn ghost" id="copy" type="button" data-done="${esc(t.copied)}">${esc(t.copy)}</button></details>
-<p class="fine">${esc(t.fine)} <a href="${esc(report)}">${esc(t.report)}</a></p>
+<div class="fine">${esc(t.fine)} ${report}</div>
 </div></div>
 <div class="foot"><a href="/groups${keep ? "?" + keep : ""}">${esc(t.more)}</a> · <a href="/">usemagpie.ai</a></div>`;
-  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, canonical: r.canonical && groupURL(r.canonical), og: { title: esc(r.title), url: groupURL(id) }, body, script: COPY + LIKE + STAGE + MORE });
+  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, canonical: r.canonical && groupURL(r.canonical), og: { title: esc(r.title), url: groupURL(id) }, body, script: `(${reportCopy.toString()})("${lang}");` + COPY + LIKE + STAGE + MORE });
   return new Response(req.method === "HEAD" ? null : html, { headers: headers(nonce, "public, max-age=60, no-transform") });
 }

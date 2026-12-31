@@ -39,6 +39,7 @@
 // likes in lib_likes, and each address's asks in the asks table groups.js
 // and shares.js keep too, under hashes of their own.
 
+import { reportLink, reportCopy, REPORT_STYLE } from "./report.js";
 import { mdHTML, mdPlain } from "./md.js";
 import { json, refuse, sha256, randomID, randomToken, randomNonce, same, held, day, edge, bodyOf, esc, langOf, HEART, THEME, COPY, headers, addColumns, madeOnce, SORTS, indexTag } from "./groups.js";
 
@@ -73,7 +74,6 @@ const WIN_DEV = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 const SUB_SEG = /^[\p{L}\p{N}._-]+$/u;
 const WEEK = 7 * 864e5;
 const KEEP = 30 * 864e5;
-const REPORT_TO = "yetoneful@gmail.com";
 // as groups.js: the words beside an item are shown on the site's pages,
 // so they carry no links
 const LINK = /https?:\/\/|www\.|[a-z0-9-]+\.(com|net|org|io|ai|cn|xyz|top|cc|me|app|dev|co|vip|pro|site|shop|link)\b/i;
@@ -674,7 +674,7 @@ ${indexTag(canonical)}
 <meta property="og:description" content="${description}">
 ${og.url ? `<meta property="og:url" content="${og.url}">\n` : ""}<meta property="og:image" content="https://usemagpie.ai/img/og.png">
 <meta name="twitter:card" content="summary_large_image">
-<style>${STYLE}</style>
+<style>${STYLE}${REPORT_STYLE}</style>
 </head>
 <body>
 ${body}
@@ -761,7 +761,7 @@ ${got.more ? `<a class="next" href="${esc(link({ page: qy.page + 1 }))}">${esc(t
   const paths = kind === "rules" ? pathsOf(r) : [];
   const subs = kind === "instructions" ? subsOf(r) : [];
   const description = esc(fill(k.desc, [...excerptOf(r.text)].slice(0, 160).join("")));
-  const report = `mailto:${REPORT_TO}?subject=${encodeURIComponent(`Report shared ${kind === "rules" ? "rule" : "instructions"}: ${id}`)}&body=${encodeURIComponent(itemURL(kind, id) + "\n\nWhat's wrong with it:\n")}`;
+  const report = reportLink(esc(t.report), `Report shared ${kind === "rules" ? "rule" : "instructions"}: ${id}`, itemURL(kind, id), lang);
   const rows = [];
   if (r.name) rows.push(`<div><dt>${esc(t.name)}</dt><dd>${kind === "rules" ? `<span class="m">${esc(r.name)}</span>` : esc(r.name)}</dd></div>`);
   if (paths.length) rows.push(`<div><dt>${esc(t.paths)}</dt><dd>${paths.map((p) => `<span class="m">${esc(p)}</span>`).join("")}</dd></div>`);
@@ -780,9 +780,9 @@ ${MARK_TILE}
 ${r.author ? `<p class="sub">${esc(fill(t.by, r.author))}</p>\n` : ""}${r.description ? `<p class="desc">${esc(r.description)}</p>\n` : ""}${rows.length ? `<dl>${rows.join("")}</dl>\n` : ""}<section class="sec"><h2>${esc(k.word)}<span>${esc(fill(t.chars, mainChars.toLocaleString("en")))}</span><button class="btn ghost" id="copy" type="button" data-done="${esc(t.copied)}">${esc(t.copy)}</button></h2><div class="md">${mdHTML(r.text)}</div><pre id="text" hidden>${esc(r.text)}</pre></section>
 ${subSections ? subSections + "\n" : ""}<div class="actions"><a class="btn" href="magpie://${SCHEME[kind]}?id=${id}"><img class="bird-inv" src="/img/magpie-small.svg" alt="">${esc(t.open)}</a><a class="btn ghost" href="/#get">${esc(t.download)}</a></div>
 <p class="counts">${counts}</p>
-<p class="fine">${esc(k.fine)} <a href="${esc(report)}">${esc(t.report)}</a></p>
+<div class="fine">${esc(k.fine)} ${report}</div>
 </div></div>
 <div class="foot"><a href="/${kind}${keep ? "?" + keep : ""}">${esc(k.more)}</a> · <a href="/">usemagpie.ai</a></div>`;
-  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, canonical: r.canonical && itemURL(kind, r.canonical), og: { title: esc(r.title), url: itemURL(kind, id) }, body, script: COPY + copySubs + LIKE });
+  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, canonical: r.canonical && itemURL(kind, r.canonical), og: { title: esc(r.title), url: itemURL(kind, id) }, body, script: `(${reportCopy.toString()})("${lang}");` + COPY + copySubs + LIKE });
   return new Response(req.method === "HEAD" ? null : html, { headers: headers(nonce, "public, max-age=60, no-transform") });
 }
