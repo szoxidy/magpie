@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -50,14 +50,12 @@ func zenPlaceGateway(t *testing.T) func(from, path, body string, header ...strin
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
 			Body: io.NopCloser(strings.NewReader(chatSSE("hi", "", "")))}, nil
 	})}
-	n := 0
 	return func(from, path, body string, header ...string) zenPlaceSent {
 		t.Helper()
 		got = nil
-		// each a conversation of its own, also from another test's: they are
-		// told apart by their opening
-		n++
-		body = strings.Replace(body, `"hi"`, `"hi `+t.Name()+` `+strconv.Itoa(n)+`"`, 1)
+		// OpenCode keeps the first project by conversation. Give each
+		// "hi" its own opening, even across -count runs of this test.
+		body = strings.Replace(body, `"hi"`, `"hi `+rand.Text()+`"`, 1)
 		req := httptest.NewRequest("POST", path, strings.NewReader(body))
 		req.RemoteAddr = from
 		req.Header.Set("Content-Type", "application/json")
