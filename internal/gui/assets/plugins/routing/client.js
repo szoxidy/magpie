@@ -16886,15 +16886,30 @@ function routingPage(part) {
           const tFrom = input(r.time?.from || "", "09:00"), tTo = input(r.time?.to || "", "18:00");
           tm.title = t("The turn begins within these hours, in your time zone — a provider's peak-price hours sent to another, say");
           const zoneTag = el("span", "rt-zone");
-          tm.onclick = (e) => { if (e.target === tm || e.target.tagName === "SPAN") (tFrom.value ? tTo : tFrom).focus({ preventScroll: true }); };
+          const lblFrom = el("span", "", t("from")), lblTo = el("span", "", t("to"));
+          const allDayBtn = el("button", "rt-allday", t("all day"));
+          allDayBtn.type = "button";
+          const openHours = () => {
+            drawTime(true);
+            (tFrom.value ? tTo : tFrom).focus({ preventScroll: true });
+          };
+          allDayBtn.onclick = openHours;
+          tm.onclick = (e) => { if (e.target === tm || e.target.tagName === "SPAN") openHours(); };
           const dayBtn = el("button", "rt-cond");
-          const drawTime = () => {
-            const w = r.time, from = clockOf(w?.from), to = clockOf(w?.to);
-            tm.classList.toggle("on", !!(from && to));
+          const drawTime = (open = false, left = null) => {
+            const w = r.time, days = daysText(w?.days), from = clockOf(w?.from), to = clockOf(w?.to);
+            // Days alone and saved equal clocks mean all day. Keep the saved
+            // window and zone until the user actually edits the rule.
+            const isAllDay = !open && !!days && ((!w.from && !w.to) || (!!from && from === to));
+            if (isAllDay) tFrom.value = tTo.value = "";
+            allDayBtn.hidden = !isAllDay;
+            for (const n of [lblFrom, tFrom, lblTo, tTo]) n.hidden = isAllDay;
+            tm.classList.toggle("allday", isAllDay);
+            tm.classList.toggle("on", isAllDay || !!(from && to));
             // a time typed that isn't one, once its field is left
-            tm.classList.toggle("bad", [[tFrom, w?.from], [tTo, w?.to]].some(([b, v]) => v && !clockOf(v) && document.activeElement !== b));
-            setText(dayBtn, daysText(w?.days) || t("every day"));
-            dayBtn.classList.toggle("on", !!daysText(w?.days));
+            tm.classList.toggle("bad", !isAllDay && [[tFrom, w?.from], [tTo, w?.to]].some(([b, v]) => v && !clockOf(v) && (document.activeElement !== b || left === b)));
+            setText(dayBtn, days || t("every day"));
+            dayBtn.classList.toggle("on", !!days);
             // the zone the hours are in, when the server's clock is another
             setText(zoneTag, w && (w.from || w.to || w.days?.length) ? zoneNote(w) : "");
             zoneTag.hidden = !zoneTag.textContent;
@@ -16904,11 +16919,22 @@ function routingPage(part) {
             box.className = "clock";
             box.maxLength = 5;
             box.inputMode = "numeric";
-            box.oninput = () => { zoned()[key] = box.value.trim(); drawTime(); warn(); };
-            box.onblur = () => { const v = clockOf(box.value); if (v) { box.value = v; if (tw()[key] !== v) zoned()[key] = v; } drawTime(); warn(); };
+            box.oninput = () => {
+              const w = zoned();
+              w.from = tFrom.value.trim();
+              w.to = tTo.value.trim();
+              drawTime(true);
+              warn();
+            };
+            box.onblur = (e) => {
+              const v = clockOf(box.value);
+              if (v) { box.value = v; if (tw()[key] !== v) zoned()[key] = v; }
+              drawTime(e.relatedTarget === tFrom || e.relatedTarget === tTo, box);
+              warn();
+            };
             box.onkeydown = (e) => e.stopPropagation();
           }
-          tm.append(el("span", "", t("from")), tFrom, el("span", "", t("to")), tTo);
+          tm.append(allDayBtn, lblFrom, tFrom, lblTo, tTo);
           const presets = [["", "every day", []], ["weekdays", "weekdays", WEEK.slice(0, 5)], ["weekends", "weekends", WEEK.slice(5)]];
           dayBtn.onclick = (ev) => pickFrom("days", dayBtn, ev, [
             ...presets.map(([v, label, ds]) => ({ value: "=" + v, label: t(label), note: ds.length ? daysText(ds) : t("not a condition") })),
@@ -16918,11 +16944,12 @@ function routingPage(part) {
             if (v.startsWith("=")) w.days = [...presets.find(([id]) => "=" + id === v)[2]];
             else w.days = w.days.includes(v) ? w.days.filter((x) => x !== v) : WEEK.filter((x) => x === v || w.days.includes(x));
             if (w.days.length === 7) w.days = [];
+            if (!w.days.length && !allDayBtn.hidden) w.from = w.to = "";
             drawTime(); warn();
           });
           drawTime();
           wrap("time", tm, dayBtn, zoneTag);
-          if (mine === "time") focus = () => tFrom.focus({ preventScroll: true });
+          if (mine === "time") focus = () => (allDayBtn.hidden ? tFrom : allDayBtn).focus({ preventScroll: true });
         }
         // a pause's token limit: the model stays until it has used so many
         // in the rule's hours, or in a day when it has none. The box stands
