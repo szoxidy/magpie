@@ -138,6 +138,33 @@ func TestSlowStartsRestTheModelOnItsAccount(t *testing.T) {
 	}
 }
 
+// A stalled group member's other keys share its endpoint, so the next member
+// is asked after one FirstToken rather than once for every key.
+func TestGroupSlowMemberWithSeveralKeysHandsOffOnce(t *testing.T) {
+	fresh(t)
+	a := &slowStart{wait: 10 * time.Second}
+	up := httptest.NewServer(a)
+	t.Cleanup(up.Close)
+	if err := provider.Save(provider.Provider{
+		ID: "a", Name: "A", Key: "k1", Keys: []provider.KeyAccount{{Key: "k2"}, {Key: "k3"}},
+		Models: []string{"m"}, Chat: up.URL + "/v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := &scripted{replies: []reply{{200, "text/event-stream", chatStreamOK}}}
+	scriptedOn(t, "b", provider.Chat, b)
+	if err := provider.SaveGroup(provider.Group{Name: "G", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered, FirstToken: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New()
+	code, body := postAs(t, s, "", `{"model":"group/g",`+streamHi)
+	r := lastRoute(s)
+	if code != 200 || !strings.Contains(body, "from b") || a.n != 1 || b.n != 1 || len(r.Tries) != 2 || r.Tries[0].Fail != failSlow || r.Tries[1].Status != 200 {
+		t.Fatalf("%d %s (a %d, b %d, tries %+v)", code, body, a.n, b.n, r.Tries)
+	}
+}
+
 // A request its client gives up on while the model hasn't begun counts no
 // slow start, however often.
 func TestCanceledSlowStartRestsNothing(t *testing.T) {
