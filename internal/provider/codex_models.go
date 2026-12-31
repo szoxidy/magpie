@@ -378,35 +378,48 @@ var codexExecutable = func() string {
 // parseCodexModels reads the backend's list, the listed ones in its order.
 func parseCodexModels(b []byte) []catalog.Model {
 	var list struct {
-		Models []struct {
-			Slug        string   `json:"slug"`
-			DisplayName string   `json:"display_name"`
-			Visibility  string   `json:"visibility"`
-			Priority    int      `json:"priority"`
-			Input       []string `json:"input_modalities"`
-			Levels      []struct {
-				Effort string `json:"effort"`
-			} `json:"supported_reasoning_levels"`
-			Context int `json:"context_window"`
-			Max     int `json:"max_context_window"`
-			Tiers   []struct {
-				ID string `json:"id"`
-			} `json:"service_tiers"`
-			Programs struct {
-				Cyber []string `json:"cyber"`
-			} `json:"available_access_programs"`
-		} `json:"models"`
+		Models []json.RawMessage `json:"models"`
 	}
 	if json.Unmarshal(b, &list) != nil {
 		return nil
 	}
-	sort.SliceStable(list.Models, func(i, j int) bool { return list.Models[i].Priority < list.Models[j].Priority })
+	rows := make([]struct {
+		raw         json.RawMessage
+		Slug        string   `json:"slug"`
+		DisplayName string   `json:"display_name"`
+		Visibility  string   `json:"visibility"`
+		Priority    int      `json:"priority"`
+		Input       []string `json:"input_modalities"`
+		Levels      []struct {
+			Effort string `json:"effort"`
+		} `json:"supported_reasoning_levels"`
+		Context int `json:"context_window"`
+		Max     int `json:"max_context_window"`
+		Tiers   []struct {
+			ID string `json:"id"`
+		} `json:"service_tiers"`
+		Programs struct {
+			Cyber []string `json:"cyber"`
+		} `json:"available_access_programs"`
+	}, len(list.Models))
+	for i, raw := range list.Models {
+		if json.Unmarshal(raw, &rows[i]) != nil {
+			return nil
+		}
+		rows[i].raw = raw
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Priority < rows[j].Priority })
 	var out []catalog.Model
-	for _, m := range list.Models {
+	for _, m := range rows {
 		if m.Slug == "" || m.Visibility == "hide" {
 			continue
 		}
 		mm := catalog.Model{ID: m.Slug, Name: m.DisplayName, Provider: "openai", Context: m.Context}
+		// A headless gateway has no Codex CLI cache. Carry the account's
+		// complete entry with its model, as a Codex-shaped relay list does.
+		if catalog.CodexEntry(m.raw) {
+			mm.Codex = m.raw
+		}
 		if m.Max > m.Context {
 			mm.MaxContext = m.Max
 		}
@@ -660,6 +673,9 @@ func poolModels(agent string, ms []catalog.Model) []catalog.Model {
 				continue
 			}
 			next = max(next, i+1)
+			if len(out[i].Codex) == 0 && len(o.Codex) > 0 {
+				out[i].Codex = o.Codex
+			}
 			if len(out[i].Efforts) == 0 {
 				continue
 			}

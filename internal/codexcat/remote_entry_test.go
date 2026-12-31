@@ -83,3 +83,48 @@ func TestRemoteChatGPTModelIsCodexOwn(t *testing.T) {
 		t.Error("OwnIn")
 	}
 }
+
+// A local ChatGPT model carrying its own backend entry keeps Codex's own
+// description (no " via magpie"), wins over a stale CLI cache, strips audio
+// for older Codex builds, keeps pooled reasoning levels, and falls back to
+// the CLI cache if the raw entry cannot be parsed.
+func TestLocalChatGPTNativeEntry(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("USERPROFILE", h)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
+	t.Setenv("CODEX_HOME", filepath.Join(h, ".codex"))
+	os.MkdirAll(filepath.Join(h, ".codex"), 0o755)
+	cache := `{"etag":"e1","models":[{"slug":"gpt-6-astra","display_name":"GPT-6-Astra","description":"Stale cache.","base_instructions":"stale","shell_type":"shell_command","supported_reasoning_levels":[{"effort":"low","description":"Fast"}],"visibility":"list"}]}`
+	if err := os.WriteFile(catalog.CodexModelsCache(), []byte(cache), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	native := json.RawMessage(`{"slug":"gpt-6-astra","display_name":"GPT-6-Astra","description":"Frontier agentic coding model.","base_instructions":"current","model_messages":{"instructions_template":"fresh"},"shell_type":"shell_command","input_modalities":["text","image","audio"],"supported_reasoning_levels":[{"effort":"low","description":"Fast"},{"effort":"medium","description":"Balanced"}]}`)
+	entries := EntriesAudio([]catalog.Model{
+		{ID: "codex/gpt-6-astra", Name: "GPT-6-Astra", Efforts: []string{"low", "medium", "high"}, Codex: native},
+	}, 0, false)
+	if len(entries) != 1 {
+		t.Fatalf("entries: %v", entries)
+	}
+	e := entries[0].(map[string]any)
+	if d, _ := e["description"].(string); d != "Frontier agentic coding model." || catalog.MagpieAdded("", "codex/gpt-6-astra", d) {
+		t.Errorf("description %q: want Codex's own without via magpie", d)
+	}
+	if e["base_instructions"] != "current" {
+		t.Errorf("base_instructions %v, want current over stale cache", e["base_instructions"])
+	}
+	if in, _ := e["input_modalities"].([]any); len(in) != 2 || in[0] != "text" || in[1] != "image" {
+		t.Errorf("audio=false kept unsupported modality: %v", in)
+	}
+	levels, _ := e["supported_reasoning_levels"].([]any)
+	if len(levels) != 3 || levels[2].(map[string]any)["effort"] != "high" || levels[2].(map[string]any)["description"] == "" {
+		t.Errorf("pooled effort missing or undescribed: %v", levels)
+	}
+	// Malformed native JSON falls back to the CLI cache entry instead of madeEntry.
+	fb := EntriesAudio([]catalog.Model{
+		{ID: "codex/gpt-6-astra", Name: "GPT-6-Astra", Codex: json.RawMessage(`{bad`)},
+	}, 0, true)[0].(map[string]any)
+	if fb["base_instructions"] != "stale" || fb["description"] != "Stale cache." {
+		t.Errorf("malformed native entry did not fall back to CLI cache: %v", fb)
+	}
+}

@@ -429,14 +429,19 @@ hands each entry on under the local id, its `" via magpie"` said once. A
 ChatGPT account the remote holds is Codex's own model here too: an entry
 whose slug is `codex/<slug>` under an id ending in it
 (`office/codex/gpt-6-astra`, `codexcat.OwnSlug`) takes this computer's
-Codex cache entry for the slug, as a local account's `codex/<slug>` does,
+Codex cache entry for the slug when present,
 and counts as Codex's own where the Codex app reads the list (`OwnIn`,
 `TestRemoteChatGPTModelIsCodexOwn`). Before this, the remote's ChatGPT
 models reached Codex as entries magpie made up for a third party's model
 (Darkf1ames on X). What stays apart from a local account: Codex names
-magpie its provider for them, and a remote with no Codex cache of its own
-hands on entries made from the bundled instructions, without the
-backend's other fields.
+magpie its provider for them. On the serving magpie, `parseCodexModels`
+keeps each complete native entry on the account's model. For a local
+`codex/<slug>`, `entriesAt` and `Sizes` use that entry in the `own` path
+ahead of the CLI cache (keeping Codex's own description and `ownSizes`),
+even on a headless server. A list saved before #11774 gains the entries on
+refresh. Account pools keep their combined reasoning levels. A model without
+a readable native entry still falls back to the CLI cache or the generated
+entry (`TestCodexModelsOfTheAccount`, `TestLocalChatGPTNativeEntry`).
 
 `DecidesModel` uses the remote's explicit decision marker, so Clef and custom
 names work and a chat model named Jev Router stays a chat model. `Deciders`

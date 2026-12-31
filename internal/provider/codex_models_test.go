@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/testenv"
 )
@@ -28,7 +29,10 @@ func TestCodexModelsOfTheAccount(t *testing.T) {
 			return
 		}
 		w.Write([]byte(`{"models": [
-			{"slug": "gpt-5.6-luna", "display_name": "GPT-5.6 Luna", "visibility": "list", "priority": 2,
+			{"slug": "gpt-5.6-luna", "display_name": "GPT-5.6 Luna", "description": "Fast coding model.", "visibility": "list", "priority": 2,
+             "shell_type":"shell_command","base_instructions":"current","model_messages":{"instructions_template":"new template"},
+             "experimental_supported_tools":["clock","request_user_input_async"],"use_responses_lite":true,
+             "multi_agent_version":"v2","tool_mode":"code_mode_only","input_modalities":["text","image","audio"],
 			 "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]},
 			{"slug": "codex-auto-review", "visibility": "hide", "priority": 1}]}`))
 	}))
@@ -50,6 +54,36 @@ func TestCodexModelsOfTheAccount(t *testing.T) {
 	ms := p.Available()
 	if len(ms) != 1 || ms[0].ID != "gpt-5.6-luna" || len(ms[0].Efforts) != 2 {
 		t.Fatalf("after fetching: %+v", ms)
+	}
+	pooled := ms[0]
+	pooled.Efforts = []string{"low", "medium", "high"}
+	if got := EntriesOf(p, []catalog.Model{pooled})[0].Efforts; !slices.Contains(got, "high") {
+		t.Errorf("another account's level lost: %v", got)
+	}
+	// The server may have no Codex CLI, or a stale list from another account.
+	if err := os.Remove(catalog.CodexModelsCache()); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []bool{false, true} {
+		if stale {
+			writeFile(t, catalog.CodexModelsCache(), map[string]any{"models": []any{map[string]any{"slug": "gpt-5.6-luna", "base_instructions": "stale", "tool_mode": "old"}}})
+		}
+		shown, _ := CatalogFor("codex")
+		entries := codexcat.EntriesAudio(CodexCatalog(shown), 0, true)
+		var got map[string]any
+		for _, entry := range entries {
+			if e, ok := entry.(map[string]any); ok && e["slug"] == "codex/gpt-5.6-luna" {
+				got = e
+			}
+		}
+		msgs, _ := got["model_messages"].(map[string]any)
+		tools, _ := got["experimental_supported_tools"].([]any)
+		if msgs["instructions_template"] != "new template" || got["base_instructions"] != "current" || got["tool_mode"] != "code_mode_only" || got["use_responses_lite"] != true || got["multi_agent_version"] != "v2" || !slices.Contains(tools, any("request_user_input_async")) {
+			t.Errorf("stale=%v: missing native entry, instructions %v, tool mode %v", stale, got["base_instructions"], got["tool_mode"])
+		}
+		if d, _ := got["description"].(string); d != "Fast coding model." || catalog.MagpieAdded("", "codex/gpt-5.6-luna", d) {
+			t.Errorf("stale=%v: description %q should stay Codex's own", stale, d)
+		}
 	}
 }
 

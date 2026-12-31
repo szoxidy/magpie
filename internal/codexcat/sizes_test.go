@@ -74,6 +74,7 @@ func TestSizesAreTheEntrysOwn(t *testing.T) {
 	ms := []catalog.Model{
 		// Codex's own, this account's and another magpie's
 		{ID: "codex/gpt-6", Name: "GPT-6", Context: 272000},
+		{ID: "codex/gpt-6", Name: "GPT-6", Context: 272000, Codex: raw(`{"slug":"gpt-6","display_name":"GPT-6","context_window":272000,"max_context_window":872000,"auto_compact_token_limit":210000}`)},
 		{ID: "codex/gpt-6-lim", Name: "GPT-6 L"},
 		{ID: "codex/gpt-6", Name: "GPT-6", Context: 872000, Compact: 400000},
 		{ID: "remote/codex/gpt-6", Name: "GPT-6", Context: 872000, Codex: raw(`{"slug":"codex/gpt-6","context_window":872000,"auto_compact_token_limit":272000}`)},

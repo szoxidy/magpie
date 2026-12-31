@@ -673,17 +673,41 @@ func entriesAt(ms []catalog.Model, after int, effort string, audio bool) []any {
 		// magpie's own entry for m, which an entry of Codex's or a
 		// vendor's takes a field from where it lacks one Codex needs
 		made := func() *model { return madeEntry(own, m, priority, work, autoReview, v1, effort, audio) }
-		if slug, ok := OwnSlug(m); ok && own[slug] != nil {
-			raw := own[slug]
-			e := ownEntry(raw, m.ID, shownName(m), priority)
-			ownSizes(e, m, work)
-			if v1 || m.AgentsV1 {
-				Stamp(e)
+		// The account fetched here knows its own entry. The CLI cache
+		// can belong to an older sign-in. Keep its fallback for older
+		// lists and another magpie's ChatGPT models.
+		if slug, ok := OwnSlug(m); ok {
+			var raw map[string]any
+			fromAccount := false
+			if ChatGPTOwn(m.ID) {
+				raw = rawCodex(m.Codex)
+				fromAccount = raw != nil
 			}
-			AutoReview(e, autoReview)
-			complete(e, made)
-			entries = append(entries, e)
-			continue
+			if raw == nil {
+				raw = own[slug]
+			}
+			if raw != nil {
+				e := ownEntry(raw, m.ID, shownName(m), priority)
+				ownSizes(e, m, work)
+				if fromAccount {
+					if in, ok := e["input_modalities"].([]any); ok {
+						e["input_modalities"] = slices.DeleteFunc(slices.Clone(in), func(x any) bool {
+							k, _ := x.(string)
+							return !codexKind(k, audio)
+						})
+					}
+					if len(m.Efforts) > 0 {
+						syncLevels(e, m.Efforts, effort)
+					}
+				}
+				if v1 || m.AgentsV1 {
+					Stamp(e)
+				}
+				AutoReview(e, autoReview)
+				complete(e, made)
+				entries = append(entries, e)
+				continue
+			}
 		}
 		if e, ok := listedEntry(m, priority, work, autoReview, v1, effort, audio); ok {
 			complete(e, made)
@@ -1850,18 +1874,17 @@ func shownName(m catalog.Model) string {
 // entry, its description ending " via magpie" so it is told from Codex's
 // own (catalog.MagpieAdded). False when m has none, or one magpie can't
 // read, which is then made as any other model's.
-func listedEntry(m catalog.Model, priority int, work settings.Settings, autoReview string, v1 bool, effort string, audio bool) (map[string]any, bool) {
+func rawCodex(b json.RawMessage) map[string]any {
 	var raw map[string]any
-	if len(m.Codex) == 0 || json.Unmarshal(m.Codex, &raw) != nil || raw == nil {
-		return nil, false
+	if len(b) == 0 || json.Unmarshal(b, &raw) != nil {
+		return nil
 	}
-	e := ownEntry(raw, m.ID, shownName(m), priority)
-	desc, _ := e["description"].(string)
-	// another magpie's entry ends so already: said once
-	e["description"] = cmp.Or(m.Note, strings.TrimSuffix(strings.TrimSpace(desc), " via magpie"), m.Name) + " via magpie"
-	listedSizes(e, m, work)
-	// the levels, where the user's differ from the vendor's: those the
-	// vendor lists kept as it wrote them, with their descriptions
+	return raw
+}
+
+func syncLevels(e map[string]any, efforts []string, effort string) {
+	// the levels, where the user's or pool's differ from the vendor's: those
+	// the vendor lists kept as it wrote them, with their descriptions
 	listed, _ := e["supported_reasoning_levels"].([]any)
 	byEffort := map[string]any{}
 	var had []string
@@ -1872,10 +1895,10 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 			had = append(had, ef)
 		}
 	}
-	if !slices.Equal(had, m.Efforts) {
+	if !slices.Equal(had, efforts) {
 		levels := []any{}
 		addedPersistent := false
-		for _, ef := range m.Efforts {
+		for _, ef := range efforts {
 			l, ok := byEffort[ef]
 			if !ok {
 				o := map[string]any{"effort": ef}
@@ -1888,7 +1911,7 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 			levels = append(levels, l)
 		}
 		e["supported_reasoning_levels"] = levels
-		if len(had) == 0 && len(m.Efforts) > 0 {
+		if len(had) == 0 && len(efforts) > 0 {
 			// A relay entry that listed no levels (e.g. LiteLLM's
 			// supported_reasoning_levels: [], supports_reasoning_summaries:
 			// false, #10989) needs summaries enabled once magpie supplies
@@ -1902,11 +1925,11 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 			msgs, _ := e["model_messages"].(map[string]any)
 			e["model_messages"] = withPersistentTurnBudget(msgs)
 		}
-		if d, _ := e["default_reasoning_level"].(string); !slices.Contains(m.Efforts, d) {
-			if len(m.Efforts) == 0 {
+		if d, _ := e["default_reasoning_level"].(string); !slices.Contains(efforts, d) {
+			if len(efforts) == 0 {
 				e["default_reasoning_level"] = nil
 			} else {
-				e["default_reasoning_level"] = ModelDefault(m.Efforts, effort)
+				e["default_reasoning_level"] = ModelDefault(efforts, effort)
 			}
 		}
 	}
@@ -1926,6 +1949,19 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 		ef, _ := o["effort"].(string)
 		o["description"] = effortLabel(ef)
 	}
+}
+
+func listedEntry(m catalog.Model, priority int, work settings.Settings, autoReview string, v1 bool, effort string, audio bool) (map[string]any, bool) {
+	raw := rawCodex(m.Codex)
+	if raw == nil {
+		return nil, false
+	}
+	e := ownEntry(raw, m.ID, shownName(m), priority)
+	desc, _ := e["description"].(string)
+	// another magpie's entry ends so already: said once
+	e["description"] = cmp.Or(m.Note, strings.TrimSuffix(strings.TrimSpace(desc), " via magpie"), m.Name) + " via magpie"
+	listedSizes(e, m, work)
+	syncLevels(e, m.Efforts, effort)
 	// images, where the user's say (or magpie describing them) differs
 	if in, ok := e["input_modalities"].([]any); ok {
 		has := slices.Contains(in, any("image"))

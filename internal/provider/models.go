@@ -5696,17 +5696,18 @@ func sharedEntry(p *Provider, m catalog.Model, s *settings.Settings) Entry {
 		Images: images, ImageInput: imageInput, Context: ctx, WindowSet: p.ContextOf(m.ID) > 0, MaxContext: m.MaxContext, Output: output, OutputSet: outputOf(s, p.ID, m.ID) > 0, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Tiers: m.Tiers, Released: m.Released,
 		Inputs: InputsOf(m), Outputs: m.OutputModalities, Codex: m.Codex, AgentsV1: m.AgentsV1,
 		AlwaysThinks: m.AlwaysThinks, DynamicTools: m.DynamicTools, DefaultEffort: m.DefaultEffort}
-	lv, ok := catalog.CodexLevels(m.Codex)
-	// A relay's Codex entry with empty supported_reasoning_levels (e.g.
-	// LiteLLM's minimal Codex response for DeepSeek/GLM/Gemini models,
-	// #10989, #8230) leaves reasoning levels unspecified rather than saying
-	// the model has none: keep effortsOf(m). A non-empty list, or another
-	// magpie's own empty list, still wins over models.dev.
-	codexLevels := ok && (len(lv) > 0 || p.IsRemoteMagpie())
-	if codexLevels {
-		// the levels the vendor lists the model at in Codex's shape are
-		// its word, over models.dev's for the same id (Decorate)
-		e.Efforts = lv
+	// A ChatGPT account's entry lists only its own levels. Keep the
+	// union codexPoolModels assembled without decoding that row again.
+	codexLevels := false
+	if p.ID != "codex" {
+		// A relay's empty levels leave effortsOf(m) in place (#10989,
+		// #8230). A non-empty list or another magpie's own empty
+		// list wins over models.dev.
+		lv, ok := catalog.CodexLevels(m.Codex)
+		codexLevels = ok && (len(lv) > 0 || p.IsRemoteMagpie())
+		if codexLevels {
+			e.Efforts = lv
+		}
 	}
 	// Codex's Persistent on GPT-6.3 Astra where the provider asks it on
 	// Responses, which a ChatGPT account's list says already

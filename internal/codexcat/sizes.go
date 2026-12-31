@@ -66,6 +66,15 @@ func AsyncShare(window, limit int) (percent int, ok bool) {
 // work is the settings for Codex (Settings.ForAgent).
 func Sizes(m catalog.Model, work settings.Settings) (window, most, limit int) {
 	if slug, ok := OwnSlug(m); ok {
+		if ChatGPTOwn(m.ID) {
+			var raw *entrySizes
+			if len(m.Codex) > 0 && json.Unmarshal(m.Codex, &raw) == nil && raw != nil {
+				window, most, limit = raw.tokens()
+				e := CacheListing{Context: window, MaxContext: most, Compact: limit}.sizes()
+				ownSizes(e, m, work)
+				return SizesOf(e)
+			}
+		}
 		if l, ok := CacheListings()[slug]; ok {
 			e := l.sizes()
 			ownSizes(e, m, work)
