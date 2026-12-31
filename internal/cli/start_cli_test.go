@@ -50,9 +50,9 @@ func TestAgyRun(t *testing.T) {
 	for _, c := range []struct{ in, want []string }{
 		{nil, []string{"--settings", settings, "--model", "magpie/deepseek/pro"}},
 		{[]string{"--help"}, []string{"--settings", settings, "--model", "magpie/deepseek/pro", "--help"}},
-		{[]string{"-p", "hi", "--model", "mine"}, []string{"--settings", settings, "-p", "hi", "--model", "mine"}},
-		{[]string{"--model=mine"}, []string{"--settings", settings, "--model=mine"}},
-		{[]string{"-model", "mine"}, []string{"--settings", settings, "-model", "mine"}},
+		{[]string{"-p", "hi", "--model", "magpie/relay/other"}, []string{"--settings", settings, "-p", "hi", "--model", "magpie/relay/other"}},
+		{[]string{"-model=magpie/group/study"}, []string{"--settings", settings, "-model=magpie/group/study"}},
+		{[]string{"--", "--model=mine"}, []string{"--settings", settings, "--model", "magpie/deepseek/pro", "--", "--model=mine"}},
 	} {
 		if _, err := runOut(t, append([]string{"agy", "run"}, c.in...)...); err != nil {
 			t.Fatal(err)
@@ -71,11 +71,18 @@ func TestAgyRun(t *testing.T) {
 
 	// remote control needs agy's Google sign-in: plain, with the user's own
 	// environment, however magpie has agy wired (baysonfox on X)
-	for _, in := range [][]string{{"remote-control", "start"}, {"--remote-control"}, {"-p", "hi", "--remote-control"}} {
+	// An explicit native model also needs the caller's environment (#12036).
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "https://native.example")
+	for _, in := range [][]string{
+		{"remote-control", "start"}, {"--remote-control"}, {"-p", "hi", "--remote-control"},
+		{"--dangerously-skip-permissions", "--model", "gemini-helium-medium"},
+		{"-p", "hi", "--model=mine"}, {"-model", "mine"}, {"-model=magpie-other/x"},
+		{"--model=magpie/relay/other", "--model", "own"}, {"--model="}, {"--model"},
+	} {
 		if _, err := runOut(t, append([]string{"agy", "run"}, in...)...); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(args, in) || !slices.Equal(envOf("GEMINI_API_KEY"), []string{"users-own"}) {
+		if !slices.Equal(args, in) || !slices.Equal(envOf("GEMINI_API_KEY"), []string{"users-own"}) || !slices.Equal(envOf("GOOGLE_GEMINI_BASE_URL"), []string{"https://native.example"}) {
 			t.Fatalf("agy run %v: %v, key %v", in, args, envOf("GEMINI_API_KEY"))
 		}
 	}

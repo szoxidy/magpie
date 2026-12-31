@@ -157,7 +157,11 @@ func (l *launchSpec) function(kind, prog string) string {
 			pre += " " + l.args[i] + " $start['" + strings.TrimLeft(l.args[i], "-") + "']"
 		}
 		run := "        & $real" + pre + " @args\n"
-		if l.flag != "" {
+		pick := ""
+		if l.bin == "agy" && l.flag == "--model" {
+			pick = agyPowerShellPick
+			run = "        if ($given) { & $real" + pre + " @args } else { & $real" + pre + " --model $start.model @args }\n"
+		} else if l.flag != "" {
 			name := regexp.QuoteMeta(strings.TrimLeft(l.flag, "-"))
 			run = "        if (@($args | Where-Object { \"$_\" -match '^--?" + name + "(=|$)' }).Count) { & $real" + pre + " @args } else { & $real" + pre + " " + l.flag + " $start.model @args }\n"
 		}
@@ -177,6 +181,7 @@ func (l *launchSpec) function(kind, prog string) string {
 			psReadEnv(q, l.id) + "\n" +
 			"    }\n" +
 			"    if (-not $start.model" + plain + ") { & $real @args; return }\n" +
+			pick +
 			set +
 			"    try {\n" + run +
 			"    } finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $was[$n], 'Process') } }\n" +
@@ -224,12 +229,16 @@ func (l *launchSpec) distroFunction(kind string, vars []string, read, file, mode
 			}
 			b.WriteString("    for a in $argv\n        switch $a\n            case " + strings.Join(qs, " ") + "\n                command " + l.bin + " $argv\n                return\n        end\n    end\n")
 		}
-		if len(cases) > 0 {
+		if l.bin == "agy" && l.flag == "--model" {
+			b.WriteString(agyFishPick)
+		} else if len(cases) > 0 {
 			qs := make([]string, len(cases))
 			for i, c := range cases {
 				qs[i] = fishQuote(c)
 			}
 			b.WriteString("    for a in $argv\n        switch $a\n            case " + strings.Join(qs, " ") + "\n                set m ''\n        end\n    end\n")
+		}
+		if len(cases) > 0 {
 			b.WriteString("    if test -n \"$m\"\n        set argv " + l.flag + " $m $argv\n    end\n")
 		}
 		if len(l.args) > 0 {
@@ -259,8 +268,12 @@ func (l *launchSpec) distroFunction(kind string, vars []string, read, file, mode
 	if pc := l.plainCases(); len(pc) > 0 {
 		b.WriteString(`  for a in "$@"; do case "$a" in ` + strings.Join(pc, "|") + `) command ` + l.bin + ` "$@"; return;; esac; done` + "\n")
 	}
-	if len(cases) > 0 {
+	if l.bin == "agy" && l.flag == "--model" {
+		b.WriteString(agyPosixPick)
+	} else if len(cases) > 0 {
 		b.WriteString(`  for a in "$@"; do case "$a" in ` + strings.Join(cases, "|") + `) m=;; esac; done` + "\n")
+	}
+	if len(cases) > 0 {
 		b.WriteString(`  if [ -n "$m" ]; then set -- ` + l.flag + ` "$m" "$@"; fi` + "\n")
 	}
 	if len(l.args) > 0 {
@@ -406,6 +419,42 @@ func (s Starting) Given(a string) bool {
 		return false
 	}
 	return (&launchSpec{flag: s.Flag}).given(a)
+}
+
+// ForArgs leaves a caller's model flag in charge. A native agy model also
+// needs the caller's settings and environment, even while agy is wired.
+func (s Starting) ForArgs(args []string) Starting {
+	if slices.ContainsFunc(args, s.Plained) {
+		s.Model = ""
+		return s
+	}
+	if s.Bin != "agy" || s.Flag != "--model" {
+		if slices.ContainsFunc(args, s.Given) {
+			s.Flag = ""
+		}
+		return s
+	}
+	var pick string
+	given := false
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		if !s.Given(args[i]) {
+			continue
+		}
+		given = true
+		_, value, inline := strings.Cut(args[i], "=")
+		if !inline && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		pick = value
+	}
+	if given {
+		s.Flag = ""
+		if !usesMagpie(pick) {
+			s.Model = ""
+		}
+	}
+	return s
 }
 
 // Names are the variables' names.

@@ -117,29 +117,11 @@ func agyShell(home string, on bool) {
 // agyFunction is the function agy in a shell of kind, which runs prog
 // (this magpie) to start it; the agy on PATH when prog is gone.
 func agyFunction(kind, prog string) string {
-	switch kind {
-	case "fish":
-		q := "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(prog) + "'"
-		return "function agy\n    if test -x " + q + "\n        " + q + " agy run $argv\n    else\n        command agy $argv\n    end\nend"
-	case "powershell":
-		q := proc.PowerShellQuote(prog)
-		return `function agy {
-    $real = Get-Command agy -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $real) { Write-Error 'agy is not installed'; return }
-    $start = @{}
-    if (Test-Path -LiteralPath ` + q + `) {
-` + psReadEnv(q, "agy") + `
-    }
-    if (-not $start.model -or @($args | Where-Object { "$_" -match '^--?(remote-control)(=|$)|^remote-control$' }).Count) { & $real @args; return }
-    $was = $env:GEMINI_API_KEY, $env:GOOGLE_GEMINI_BASE_URL
-    $env:GEMINI_API_KEY = $start.GEMINI_API_KEY; $env:GOOGLE_GEMINI_BASE_URL = $start.GOOGLE_GEMINI_BASE_URL
-    try {
-        if (@($args | Where-Object { "$_" -match '^--?model(=|$)' }).Count) { & $real --settings $start.settings @args } else { & $real --settings $start.settings --model $start.model @args }
-    } finally { $env:GEMINI_API_KEY = $was[0]; $env:GOOGLE_GEMINI_BASE_URL = $was[1] }
-}`
+	launch := launchSpec{id: "agy", bin: "agy", flag: "--model", plain: agyPlain,
+		env:  map[string]string{"GEMINI_API_KEY": "{key}", "GOOGLE_GEMINI_BASE_URL": "{url}"},
+		args: []string{"--settings", agySettingsFile()},
 	}
-	q := "'" + strings.ReplaceAll(prog, "'", `'\''`) + "'"
-	return agyPosixHead + "  if [ -x " + q + " ]; then " + q + ` agy run "$@"; else command agy "$@"; fi` + "\n}"
+	return launch.function(kind, prog)
 }
 
 // agyPosixHead opens the function agy in a POSIX shell's profile. It is
@@ -194,6 +176,65 @@ func distroLoginShell(at place) string {
 // "model".
 const agyDistroModel = `s|^.*"model"[[:space:]]*:[[:space:]]*"\(` + magpieID + `/[^"]*\)".*$|\1|p`
 
+// A native --model needs agy's own sign-in and settings. A magpie/ model
+// needs the gateway, but no second model flag. The built-in and plugin
+// shell functions make the same choice as Starting.ForArgs.
+const agyPosixPick = `  local pick= next= given=
+  for a in "$@"; do
+    if [ -n "$next" ]; then pick=$a; next=; continue; fi
+    case "$a" in
+      --) break;;
+      --model|-model) given=1; next=1; pick=;;
+      --model=*|-model=*) given=1; pick=${a#*=};;
+    esac
+  done
+  if [ -n "$given" ]; then
+    case "$pick" in magpie/*) m=;; *) command agy "$@"; return;; esac
+  fi
+`
+
+const agyFishPick = `    set -l pick ''
+    set -l next 0
+    set -l given 0
+    for a in $argv
+        if test $next = 1
+            set pick "$a"
+            set next 0
+            continue
+        end
+        switch "$a"
+            case '--'
+                break
+            case '--model' '-model'
+                set given 1
+                set next 1
+                set pick ''
+            case '--model=*' '-model=*'
+                set given 1
+                set pick (string replace -r '^--?model=' '' -- "$a")
+        end
+    end
+    if test $given = 1
+        if not string match -q 'magpie/*' -- "$pick"
+            command agy $argv
+            return
+        end
+        set m ''
+    end
+`
+
+const agyPowerShellPick = `    $given = $false
+    for ($i = 0; $i -lt $args.Count; $i++) {
+        if ($args[$i] -ceq '--') { break }
+        if ($args[$i] -cmatch '^--?model(=|$)') {
+            $given = $true
+            if ($Matches[1]) { $pick = $args[$i] -creplace '^--?model=', '' }
+            else { $i++; $pick = $args[$i] }
+        }
+    }
+    if ($given -and $pick -cnotlike 'magpie/*') { & $real @args; return }
+`
+
 // agyDistroFunction is the function agy in a distro's shell of kind:
 // while settings.json's model is magpie's, the agy on PATH started with
 // the gateway at gw, its key and --model (none when one is given), as
@@ -207,7 +248,7 @@ func agyDistroFunction(kind, key, gw string) string {
 			"    set -l m (sed -n " + fq(agyDistroModel) + " " + settings + " 2>/dev/null | head -n 1)\n" +
 			"    if test -z \"$m\"\n        command agy $argv\n        return\n    end\n" +
 			"    for a in $argv\n        switch $a\n            case 'remote-control' '--remote-control' '-remote-control' '--remote-control=*'\n                command agy $argv\n                return\n        end\n    end\n" +
-			"    for a in $argv\n        switch $a\n            case '--model' '--model=*' '-model' '-model=*'\n                set m ''\n        end\n    end\n" +
+			agyFishPick +
 			"    if test -n \"$m\"\n        set argv --model $m $argv\n    end\n" +
 			"    set argv --settings " + settings + " $argv\n" +
 			"    env GEMINI_API_KEY=" + fq(key) + " GOOGLE_GEMINI_BASE_URL=" + fq(gw) + " agy $argv\nend"
@@ -217,7 +258,7 @@ func agyDistroFunction(kind, key, gw string) string {
 		"  m=$(sed -n " + q(agyDistroModel) + " " + settings + " 2>/dev/null | head -n 1)\n" +
 		`  if [ -z "$m" ]; then command agy "$@"; return; fi` + "\n" +
 		`  for a in "$@"; do case "$a" in remote-control|--remote-control|--remote-control=*|-remote-control) command agy "$@"; return;; esac; done` + "\n" +
-		`  for a in "$@"; do case "$a" in --model|--model=*|-model|-model=*) m=;; esac; done` + "\n" +
+		agyPosixPick +
 		`  if [ -n "$m" ]; then set -- --model "$m" "$@"; fi` + "\n" +
 		"  set -- --settings " + settings + ` "$@"` + "\n" +
 		"  GEMINI_API_KEY=" + q(key) + " GOOGLE_GEMINI_BASE_URL=" + q(gw) + ` command agy "$@"` + "\n}"

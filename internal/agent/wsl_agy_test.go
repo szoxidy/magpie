@@ -197,8 +197,11 @@ func TestWSLAgyFunctionRuns(t *testing.T) {
 		if got := run("-p 'hi there'"); got != on+" args=--settings "+over+" --model magpie/relay/glm-4.6 -p hi there" {
 			t.Errorf("%s: %s", c.sh, got)
 		}
-		if got := run("--model=own -p hi"); got != on+" args=--settings "+over+" --model=own -p hi" {
+		if got := run("--model=own -p hi"); got != "key= url= args=--model=own -p hi" {
 			t.Errorf("%s, a model given: %s", c.sh, got)
+		}
+		if got := run("--model magpie/relay/other"); got != on+" args=--settings "+over+" --model magpie/relay/other" {
+			t.Errorf("%s, a routed model: %s", c.sh, got)
 		}
 	}
 	// remote control needs the Google sign-in: plain, whatever the model

@@ -61,7 +61,10 @@ func TestPluggedDistroFunctionArgsAndPlain(t *testing.T) {
 		on := "key=k1 args=--settings " + cfg + " "
 		for args, want := range map[string]string{
 			"-p hi":                  on + "--model magpie/relay/glm -p hi",
-			"--model=own -p hi":      on + "--model=own -p hi",
+			"--model=own -p hi":      "key= args=--model=own -p hi",
+			"-model own":             "key= args=-model own",
+			"--model magpie/relay/x": on + "--model magpie/relay/x",
+			"-- --model=own":         on + "--model magpie/relay/glm -- --model=own",
 			"remote-control start":   "key= args=remote-control start",
 			"--remote-control":       "key= args=--remote-control",
 			"-p x -remote-control=y": "key= args=-p x -remote-control=y",
@@ -83,6 +86,7 @@ func TestPluggedDistroFunctionArgsAndPlain(t *testing.T) {
 // `magpie <id> env` prints (settings=…), and runs a plain argument as the
 // agent is.
 func TestPluggedPowerShellFunctionArgsAndPlain(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
 	ps, err := exec.LookPath("pwsh")
 	if err != nil {
 		if ps, err = exec.LookPath("powershell"); err != nil {
@@ -117,10 +121,12 @@ func TestPluggedPowerShellFunctionArgsAndPlain(t *testing.T) {
 		return strings.Join(strings.Fields(strings.ReplaceAll(string(out), `"`, "")), " ")
 	}
 	for args, want := range map[string]string{
-		"-p hi":                "key=k1 args=--settings " + cfg + " --model magpie/relay/glm -p hi",
-		"--model=own -p hi":    "key=k1 args=--settings " + cfg + " --model=own -p hi",
-		"remote-control start": "key= args=remote-control start",
-		"--remote-control":     "key= args=--remote-control",
+		"-p hi":                  "key=k1 args=--settings " + cfg + " --model magpie/relay/glm -p hi",
+		"--model=own -p hi":      "key= args=--model=own -p hi",
+		"-model own":             "key= args=-model own",
+		"--model magpie/relay/x": "key=k1 args=--settings " + cfg + " --model magpie/relay/x",
+		"remote-control start":   "key= args=remote-control start",
+		"--remote-control":       "key= args=--remote-control",
 	} {
 		if got := run(args); got != strings.Join(strings.Fields(want), " ") {
 			t.Errorf("agy %s:\n got %s\nwant %s", args, got, want)

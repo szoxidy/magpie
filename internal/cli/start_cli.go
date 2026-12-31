@@ -97,9 +97,7 @@ func startRun(s agent.Starting, args []string) error {
 		return errors.New("the " + s.Bin + " on your PATH is magpie itself; install the agent")
 	}
 	env := os.Environ()
-	if slices.ContainsFunc(args, s.Plained) {
-		s.Model = ""
-	}
+	s = s.ForArgs(args)
 	if s.Model != "" {
 		names := s.Names()
 		env = slices.DeleteFunc(env, func(kv string) bool {
@@ -107,7 +105,7 @@ func startRun(s agent.Starting, args []string) error {
 			return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(k, n) })
 		})
 		env = append(env, s.Env...)
-		if s.Flag != "" && !slices.ContainsFunc(args, s.Given) {
+		if s.Flag != "" {
 			args = append([]string{s.Flag, s.Model}, args...)
 		}
 		args = append(slices.Clone(s.Args), args...)
